@@ -228,6 +228,9 @@ export async function POST(req: Request) {
             }
 
             // Cálculo do custo: se o item enviou custos customizados exclusivos da venda (ex: Categoria Outros), usa os valores da venda sem sujar o catálogo
+            const material = (item.material === 'PLA' || item.is_pla === true) ? 'PLA' : 'Resina';
+            const isPla = material === 'PLA';
+
             const hasCustomCost = Boolean(
                 item.custom_cost_configured ||
                 item.custo_producao_unitario !== undefined ||
@@ -235,9 +238,11 @@ export async function POST(req: Request) {
                 item.horas_pintura !== undefined
             );
 
-            const effectiveResinaKg = hasCustomCost
-                ? (Number(item.resina_kg) || 0)
-                : (Number(meta.resina_kg) || 0);
+            const effectiveResinaKg = isPla
+                ? 0
+                : (hasCustomCost
+                    ? (Number(item.resina_kg) || 0)
+                    : (Number(meta.resina_kg) || 0));
             const effectiveHorasImpressao = hasCustomCost
                 ? (Number(item.horas_impressao) || 0)
                 : (Number(meta.horas_impressao) || 0);
@@ -248,10 +253,12 @@ export async function POST(req: Request) {
             const custo_resina_raw = effectiveResinaKg * (settings.custo_resina_kg || 0);
             const custo_impressao_raw = effectiveHorasImpressao * (settings.custo_h_impressao || 0);
 
-            const custo_unitario_real = (hasCustomCost && item.custo_producao_unitario !== undefined && item.custo_producao_unitario !== null)
-                ? Math.ceil(Number(item.custo_producao_unitario) || 0)
-                : Math.ceil(custo_resina_raw + custo_impressao_raw);
-            const custo_total_real = custo_unitario_real * item.quantidade;
+            const custo_unitario_real = (isPla && !item.custom_cost_configured)
+                ? Math.ceil(custo_impressao_raw)
+                : ((hasCustomCost && item.custo_producao_unitario !== undefined && item.custo_producao_unitario !== null)
+                    ? Math.max(0, Number(Number(item.custo_producao_unitario).toFixed(2)) || 0)
+                    : Math.ceil(custo_resina_raw + custo_impressao_raw));
+            const custo_total_real = Number((custo_unitario_real * item.quantidade).toFixed(2));
 
             // Deduções
             let comissao_vendedor = 0;
@@ -271,7 +278,7 @@ export async function POST(req: Request) {
             }
 
             // Lucro Real = Valor Final - Custos da Impressora - Custo Terceiro - Comissão
-            const lucro_real = item.valor_final - custo_total_real - custo_pintura_freelancer - comissao_vendedor;
+            const lucro_real = Number((item.valor_final - custo_total_real - custo_pintura_freelancer - comissao_vendedor).toFixed(2));
 
             totalResinaConsumida += effectiveResinaKg * item.quantidade;
 
@@ -290,6 +297,7 @@ export async function POST(req: Request) {
                 resina_kg_snapshot: effectiveResinaKg,
                 horas_impressao_snapshot: effectiveHorasImpressao,
                 horas_pintura_snapshot: effectiveHorasPintura,
+                material,
                 lucro_real,
                 valor_pago_pintor: custo_pintura_freelancer,
                 status: 'Aguardando Pagamento',
@@ -325,7 +333,8 @@ export async function POST(req: Request) {
                 const valFormatted = item.quantidade > 1
                     ? `R$ ${unitVal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} cada - Total: R$ ${totalVal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
                     : `R$ ${totalVal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`;
-                return `• ${item.quantidade}x ${item.nome} (${valFormatted})`;
+                const plaTag = (item.material === 'PLA' || item.is_pla) ? ' [PLA]' : '';
+                return `• ${item.quantidade}x ${item.nome}${plaTag} (${valFormatted})`;
             }).join('\n');
             const totalVenda = carrinho.reduce((sum: number, item: any) => sum + item.valor_final, 0) + (Number(valor_frete) || 0);
 
@@ -381,7 +390,8 @@ export async function PATCH(req: Request) {
             cidade,
             uf,
             link_pagamento,
-            checkout_id
+            checkout_id,
+            material
         } = body;
 
         if (!id) return NextResponse.json({ error: 'ID obrigatório' }, { status: 400 });
@@ -470,17 +480,27 @@ export async function PATCH(req: Request) {
         if (metaError) throw new Error('Falha ao obter metadados da figura');
 
         const sameFigure = Number(finalFiguraId) === Number(currentSale.figura_id);
-        const effectiveResinaKg = body.resina_kg_snapshot !== undefined
-            ? Number(body.resina_kg_snapshot)
-            : (sameFigure && currentSale.resina_kg_snapshot !== null && currentSale.resina_kg_snapshot !== undefined
-                ? Number(currentSale.resina_kg_snapshot)
-                : (Number(meta.resina_kg) || 0));
-        const effectiveHorasImpressao = body.horas_impressao_snapshot !== undefined
+        const prevMaterial = currentSale.material === 'PLA' ? 'PLA' : 'Resina';
+        const finalMaterial = material !== undefined
+            ? (material === 'PLA' ? 'PLA' : 'Resina')
+            : prevMaterial;
+        const materialChanged = finalMaterial !== prevMaterial;
+
+        const effectiveResinaKg = finalMaterial === 'PLA'
+            ? 0
+            : materialChanged
+                ? (Number(meta.resina_kg) || 0)
+                : (body.resina_kg_snapshot !== undefined && body.resina_kg_snapshot !== null
+                    ? (Number(body.resina_kg_snapshot) || 0)
+                    : (sameFigure && currentSale.resina_kg_snapshot !== null && currentSale.resina_kg_snapshot !== undefined
+                        ? Number(currentSale.resina_kg_snapshot)
+                        : (Number(meta.resina_kg) || 0)));
+        const effectiveHorasImpressao = body.horas_impressao_snapshot !== undefined && body.horas_impressao_snapshot !== null
             ? Number(body.horas_impressao_snapshot)
             : (sameFigure && currentSale.horas_impressao_snapshot !== null && currentSale.horas_impressao_snapshot !== undefined
                 ? Number(currentSale.horas_impressao_snapshot)
                 : (Number(meta.horas_impressao) || 0));
-        const effectiveHorasPintura = body.horas_pintura_snapshot !== undefined
+        const effectiveHorasPintura = body.horas_pintura_snapshot !== undefined && body.horas_pintura_snapshot !== null
             ? Number(body.horas_pintura_snapshot)
             : (sameFigure && currentSale.horas_pintura_snapshot !== null && currentSale.horas_pintura_snapshot !== undefined
                 ? Number(currentSale.horas_pintura_snapshot)
@@ -490,11 +510,48 @@ export async function PATCH(req: Request) {
         const custo_impressao_raw = effectiveHorasImpressao * (settings.custo_h_impressao || 0);
 
         const custo_unitario_real = Math.ceil(custo_resina_raw + custo_impressao_raw);
-        const custo_total_real = body.custo_producao_snapshot !== undefined
-            ? Number(body.custo_producao_snapshot)
-            : (sameFigure && Number(finalQuantidade) === Number(currentSale.quantidade) && currentSale.custo_producao_snapshot !== null && currentSale.custo_producao_snapshot !== undefined
-                ? Number(currentSale.custo_producao_snapshot)
-                : custo_unitario_real * finalQuantidade);
+        const custoProducaoManual = Boolean(body.custo_producao_manual);
+        const custo_total_real = (custoProducaoManual && body.custo_producao_snapshot !== undefined && body.custo_producao_snapshot !== null)
+            ? Math.max(0, Number(Number(body.custo_producao_snapshot).toFixed(2)) || 0)
+            : (!materialChanged && body.custo_producao_snapshot !== undefined && body.custo_producao_snapshot !== null)
+                ? Number(body.custo_producao_snapshot)
+                : (!materialChanged && sameFigure && Number(finalQuantidade) === Number(currentSale.quantidade) && currentSale.custo_producao_snapshot !== null && currentSale.custo_producao_snapshot !== undefined
+                    ? Number(currentSale.custo_producao_snapshot)
+                    : custo_unitario_real * finalQuantidade);
+
+        // Reconciliar estoque de resina se material, quantidade, figura ou status mudou em relação a status já consumidos
+        let oldResinaPerUnit = 0;
+        if (prevMaterial !== 'PLA') {
+            if (currentSale.resina_kg_snapshot !== null && currentSale.resina_kg_snapshot !== undefined) {
+                oldResinaPerUnit = Number(currentSale.resina_kg_snapshot) || 0;
+            } else if (Number(currentSale.figura_id) > 0) {
+                if (sameFigure) {
+                    oldResinaPerUnit = Number(meta.resina_kg) || 0;
+                } else {
+                    const { data: prevMeta } = await supabase
+                        .from('figuras_meta')
+                        .select('resina_kg')
+                        .eq('figura_id', currentSale.figura_id)
+                        .maybeSingle();
+                    oldResinaPerUnit = Number(prevMeta?.resina_kg) || 0;
+                }
+            }
+        }
+        const consumedStatuses = ['Lavagem e Cura', 'Pintura Secagem', 'Pronto p/ Entrega', 'Concluída'];
+        const wasConsumed = consumedStatuses.includes(currentSale.status);
+        const finalStatus = status !== undefined ? status : currentSale.status;
+        const isConsumedNow = consumedStatuses.includes(finalStatus);
+        const oldConsumedResin = wasConsumed ? oldResinaPerUnit * (Number(currentSale.quantidade) || 1) : 0;
+        const newConsumedResin = isConsumedNow ? effectiveResinaKg * finalQuantidade : 0;
+        const stockDelta = oldConsumedResin - newConsumedResin; // >0 estorna resina, <0 desconta resina
+        if (Math.abs(stockDelta) > 0.0001) {
+            const currentStock = Number(settings.estoque_resina_kg) || 0;
+            const newStock = Math.max(0, Number((currentStock + stockDelta).toFixed(3)));
+            await supabase
+                .from('pricing_params')
+                .update({ estoque_resina_kg: newStock })
+                .eq('id', 1);
+        }
 
         // Deduções
         let comissao_vendedor = 0;
@@ -514,7 +571,7 @@ export async function PATCH(req: Request) {
         }
 
         // Lucro Real = Valor Final - Custos da Impressora - Custo Terceiro - Comissão
-        const lucro_real = finalValorVendaFinal - custo_total_real - custo_pintura_freelancer - comissao_vendedor;
+        const lucro_real = Number((finalValorVendaFinal - custo_total_real - custo_pintura_freelancer - comissao_vendedor).toFixed(2));
         const valor_pago_pintor = custo_pintura_freelancer;
 
         const { data, error } = await supabase
@@ -533,6 +590,7 @@ export async function PATCH(req: Request) {
                 resina_kg_snapshot: effectiveResinaKg,
                 horas_impressao_snapshot: effectiveHorasImpressao,
                 horas_pintura_snapshot: effectiveHorasPintura,
+                material: finalMaterial,
                 comissao_vendedor,
                 lucro_real,
                 figura_id: finalFiguraId,

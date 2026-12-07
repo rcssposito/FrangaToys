@@ -32,6 +32,9 @@ interface CartItem extends CatalogItem {
     quantidade: number;
     valor_final: number; // Valor Total selecionado (já com markup se for crédito)
     selectedTier: 'estilizado' | 'colorido';
+    material?: 'Resina' | 'PLA';
+    original_resina_kg?: number;
+    original_custo_producao?: number;
     altura_cm?: number;
     largura_cm?: number;
     profundidade_cm?: number;
@@ -258,6 +261,7 @@ function NewSaleContent() {
     const [customModalHorasImp, setCustomModalHorasImp] = useState<string>('0');
     const [customModalHorasPint, setCustomModalHorasPint] = useState<string>('0');
     const [customModalDirectCost, setCustomModalDirectCost] = useState<string>('');
+    const [customModalMaterial, setCustomModalMaterial] = useState<'Resina' | 'PLA'>('Resina');
 
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
@@ -283,10 +287,12 @@ function NewSaleContent() {
                 ? Number(((existingInCart.valor_final || 0) / qty).toFixed(2))
                 : (defaultTier === 'estilizado' ? (source["Estilizado (R$)"] || 0) : (source["Colorido (R$)"] || source["Estilizado (R$)"] || 0)));
 
+        const sourceMaterial: 'Resina' | 'PLA' = (source as CartItem).material || 'Resina';
         setCustomCostModalItem(source);
         setCustomCostIsEditingCart(isEditingExistingCart || !!existingInCart);
         setCustomModalQty(qty);
         setCustomModalTier(defaultTier);
+        setCustomModalMaterial(sourceMaterial);
         setCustomModalUnitPrice(baseUnitPix > 0 ? String(baseUnitPix) : '');
 
         // Para itens da categoria Outros ainda não configurados na venda, iniciamos zerados (0 kg / 0h) para nunca sujar o dashboard com metadados antigos do catálogo
@@ -296,11 +302,12 @@ function NewSaleContent() {
             setCustomModalHorasPint('0');
             setCustomModalDirectCost('');
         } else {
-            setCustomModalResinaKg(String(source.resina_kg ?? 0));
+            setCustomModalResinaKg(sourceMaterial === 'PLA' ? '0' : String(source.resina_kg ?? 0));
             setCustomModalHorasImp(String(source.horas_impressao ?? 0));
             setCustomModalHorasPint(String(source.horas_pintura ?? 0));
+            const effectiveResinaForCheck = sourceMaterial === 'PLA' ? 0 : (Number(source.resina_kg) || 0);
             const calcFromParams = Math.ceil(
-                (Number(source.resina_kg) || 0) * (settings?.custo_resina_kg || 200) +
+                effectiveResinaForCheck * (settings?.custo_resina_kg || 200) +
                 (Number(source.horas_impressao) || 0) * (settings?.custo_h_impressao || 2)
             );
             if (alreadyConfigured && source.custo_producao !== calcFromParams) {
@@ -316,7 +323,7 @@ function NewSaleContent() {
 
         const qty = Math.max(1, Number(customModalQty) || 1);
         const unitPixPrice = Number(String(customModalUnitPrice).replace(',', '.')) || 0;
-        const resinaKg = Math.max(0, Number(String(customModalResinaKg).replace(',', '.')) || 0);
+        const resinaKg = customModalMaterial === 'PLA' ? 0 : Math.max(0, Number(String(customModalResinaKg).replace(',', '.')) || 0);
         const horasImp = Math.max(0, Number(String(customModalHorasImp).replace(',', '.')) || 0);
         const horasPint = Math.max(0, Number(String(customModalHorasPint).replace(',', '.')) || 0);
 
@@ -335,10 +342,20 @@ function NewSaleContent() {
             ? Number((unitPixPrice * taxaCard).toFixed(2))
             : unitPixPrice;
 
+        const origResina = customModalMaterial === 'PLA'
+            ? ((customCostModalItem as CartItem).original_resina_kg ?? customCostModalItem.resina_kg)
+            : resinaKg;
+        const origCusto = customModalMaterial === 'PLA'
+            ? ((customCostModalItem as CartItem).original_custo_producao ?? customCostModalItem.custo_producao)
+            : unitProductionCost;
+
         const updatedCartItem: CartItem = {
             ...customCostModalItem,
             quantidade: qty,
             selectedTier: customModalTier,
+            material: customModalMaterial,
+            original_resina_kg: origResina,
+            original_custo_producao: origCusto,
             resina_kg: resinaKg,
             horas_impressao: horasImp,
             horas_pintura: horasPint,
@@ -391,6 +408,9 @@ function NewSaleContent() {
                 ...item, 
                 quantidade: 1, 
                 selectedTier: defaultTier,
+                material: 'Resina',
+                original_resina_kg: item.resina_kg,
+                original_custo_producao: item.custo_producao,
                 valor_final: Number((unitPrice * 1).toFixed(2)) 
             }]);
         }
@@ -436,8 +456,43 @@ function NewSaleContent() {
         }));
     };
 
+    const updateItemMaterial = (id: number, material: 'Resina' | 'PLA') => {
+        setCart(cart.map(i => {
+            if (i.id !== id) return i;
+            const origResina = i.original_resina_kg ?? i.resina_kg;
+            const origCusto = i.original_custo_producao ?? i.custo_producao;
+            if (material === 'PLA') {
+                const custoImpressaoOnly = Math.ceil((Number(i.horas_impressao) || 0) * (Number(settings?.custo_h_impressao) || 1));
+                return {
+                    ...i,
+                    material: 'PLA',
+                    original_resina_kg: origResina,
+                    original_custo_producao: origCusto,
+                    resina_kg: 0,
+                    custo_producao: custoImpressaoOnly
+                };
+            }
+            const restoredResina = origResina ?? 0;
+            const restoredCusto = origCusto ?? Math.ceil(
+                (restoredResina * (Number(settings?.custo_resina_kg) || 200)) +
+                ((Number(i.horas_impressao) || 0) * (Number(settings?.custo_h_impressao) || 1))
+            );
+            return {
+                ...i,
+                material: 'Resina',
+                resina_kg: restoredResina,
+                custo_producao: restoredCusto
+            };
+        }));
+    };
+
     const updateItemPrice = (id: number, price: number) => {
         setCart(cart.map(i => i.id === id ? { ...i, valor_final: price } : i));
+    };
+
+    const updateItemCost = (id: number, unitCost: number) => {
+        const safeCost = Math.max(0, Number.isFinite(unitCost) ? unitCost : 0);
+        setCart(cart.map(i => i.id === id ? { ...i, custo_producao: safeCost, custom_cost_configured: true } : i));
     };
 
     const getDescontoTotal = () => {
@@ -515,7 +570,7 @@ function NewSaleContent() {
             }
 
             // Volume Simples (Somando cubagem simulada)
-            const nVlPeso = cart.reduce((acc, i) => acc + ((i.resina_kg || 0.1) * i.quantidade), 0);
+            const nVlPeso = cart.reduce((acc, i) => acc + ((i.original_resina_kg || i.resina_kg || 0.1) * i.quantidade), 0);
             const nVlComprimento = Math.max(...cart.map(i => i.profundidade_cm || 15));
             const nVlAltura = cart.reduce((acc, i) => acc + ((i.altura_cm || 2) * i.quantidade), 0);
             const nVlLargura = Math.max(...cart.map(i => i.largura_cm || 10));
@@ -674,7 +729,8 @@ function NewSaleContent() {
                             horas_impressao: i.horas_impressao,
                             horas_pintura: i.horas_pintura,
                             custo_producao_unitario: i.custo_producao,
-                            custom_cost_configured: !!i.custom_cost_configured
+                            custom_cost_configured: !!i.custom_cost_configured,
+                            material: i.material || 'Resina'
                         };
                     }),
                     cliente_nome: cliente,
@@ -928,7 +984,14 @@ function NewSaleContent() {
                             <div className="flex items-center gap-4">
                                 {temEstoqueSuficiente ? <CheckCircle2 size={24} /> : <AlertTriangle size={24} className="text-red-500 animate-pulse" />}
                                 <div>
-                                    <div className="text-[10px] uppercase font-black tracking-widest opacity-80 mb-0.5">Nível de Resina no Tanque</div>
+                                    <div className="text-[10px] uppercase font-black tracking-widest opacity-80 mb-0.5 flex items-center gap-2">
+                                        <span>Nível de Resina no Tanque</span>
+                                        {cart.some(i => i.material === 'PLA') && (
+                                            <span className="text-[9px] font-black px-2 py-0.5 rounded-full bg-teal-500/15 text-teal-400 border border-teal-500/30">
+                                                Itens em PLA não descontam resina
+                                            </span>
+                                        )}
+                                    </div>
                                     <div className="text-sm font-bold flex gap-2">
                                         <span>Consumo: {totalResinaNecessaria.toFixed(3)}kg</span>
                                         <span className="opacity-50">/</span>
@@ -969,6 +1032,11 @@ function NewSaleContent() {
                                                     <div className="flex flex-col gap-0.5">
                                                         <div className="flex items-center gap-2 flex-wrap">
                                                             <div className="font-black text-sm text-zinc-200 group-hover:text-cyan-400 transition-colors">{item.Figura}</div>
+                                                            {item.material === 'PLA' && (
+                                                                <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-teal-500/15 text-teal-400 border border-teal-500/30">
+                                                                    PLA • 0g resina
+                                                                </span>
+                                                            )}
                                                             {(isOutrosCatalogItem(item) || item.custom_cost_configured) && (
                                                                 <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-orange-500/15 text-orange-400 border border-orange-500/30">
                                                                     Custo Exclusivo: R$ {((item.custo_producao || 0) * item.quantidade).toFixed(0)} ({(item.resina_kg * item.quantidade).toFixed(3)}kg)
@@ -997,30 +1065,111 @@ function NewSaleContent() {
                                                     </div>
                                                 </div>
                                                 
-                                                <div className="flex bg-zinc-950/50 p-1 rounded-xl border border-zinc-800/50 mb-3 w-full relative">
-                                                    {(['estilizado', 'colorido'] as const).map((tier) => {
-                                                        const tierLabel = tier === 'estilizado' ? 'Sem Pintura' : 'Colorido';
-                                                        return (
-                                                            <button
-                                                                key={tier}
-                                                                onClick={() => updateItemTier(item.id, tier)}
-                                                                className={`flex-1 py-1.5 text-[9px] font-black uppercase tracking-tighter rounded-lg transition-all ${
-                                                                    item.selectedTier === tier 
-                                                                    ? 'bg-zinc-800 text-cyan-400 shadow-sm border border-cyan-500/20' 
-                                                                    : 'text-zinc-600 hover:text-zinc-400'
-                                                                }`}
-                                                            >
-                                                                {tierLabel}
-                                                            </button>
-                                                        );
-                                                    })}
-                                                    {item.is_campanha && (
-                                                        <div className="absolute -top-2 -right-2">
-                                                            <span className="bg-purple-600 text-white text-[8px] font-black px-2 py-0.5 rounded-full shadow-lg border border-purple-400">OFERTA</span>
-                                                        </div>
-                                                    )}
+                                                <div className="flex flex-wrap gap-2 mb-3 items-center">
+                                                    <div className="flex bg-zinc-950/50 p-1 rounded-xl border border-zinc-800/50 flex-1 relative">
+                                                        {(['estilizado', 'colorido'] as const).map((tier) => {
+                                                            const tierLabel = tier === 'estilizado' ? 'Sem Pintura' : 'Colorido';
+                                                            return (
+                                                                <button
+                                                                    key={tier}
+                                                                    type="button"
+                                                                    onClick={() => updateItemTier(item.id, tier)}
+                                                                    className={`flex-1 py-1.5 text-[9px] font-black uppercase tracking-tighter rounded-lg transition-all ${
+                                                                        item.selectedTier === tier 
+                                                                        ? 'bg-zinc-800 text-cyan-400 shadow-sm border border-cyan-500/20' 
+                                                                        : 'text-zinc-600 hover:text-zinc-400'
+                                                                    }`}
+                                                                >
+                                                                    {tierLabel}
+                                                                </button>
+                                                            );
+                                                        })}
+                                                        {item.is_campanha && (
+                                                            <div className="absolute -top-2 -right-2">
+                                                                <span className="bg-purple-600 text-white text-[8px] font-black px-2 py-0.5 rounded-full shadow-lg border border-purple-400">OFERTA</span>
+                                                            </div>
+                                                        )}
+                                                    </div>
+
+                                                    <div className="flex bg-zinc-950/50 p-1 rounded-xl border border-zinc-800/50 shrink-0" title="Material de impressão (PLA não desconta do estoque de resina)">
+                                                        {(['Resina', 'PLA'] as const).map((mat) => {
+                                                            const activeMat = (item.material || 'Resina') === mat;
+                                                            return (
+                                                                <button
+                                                                    key={mat}
+                                                                    type="button"
+                                                                    onClick={() => updateItemMaterial(item.id, mat)}
+                                                                    className={`px-2.5 py-1.5 text-[9px] font-black uppercase tracking-wider rounded-lg transition-all cursor-pointer ${
+                                                                        activeMat
+                                                                            ? (mat === 'PLA'
+                                                                                ? 'bg-teal-500/20 text-teal-300 border border-teal-500/40 shadow-sm'
+                                                                                : 'bg-zinc-800 text-zinc-200 border border-zinc-700/80 shadow-sm')
+                                                                            : 'text-zinc-600 hover:text-zinc-400'
+                                                                    }`}
+                                                                >
+                                                                    {mat}
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
                                                 </div>
 
+                                                {item.material === 'PLA' ? (
+                                                    <div className="space-y-3">
+                                                        <div className="flex items-center justify-between gap-3">
+                                                            <div className="flex items-center gap-1 bg-zinc-950 p-1.5 rounded-lg border border-zinc-800 w-fit shadow-inner">
+                                                                <button type="button" onClick={() => updateItemQuantity(item.id, item.quantidade - 1)} className="p-1.5 rounded bg-zinc-900 text-zinc-400 hover:text-cyan-400 transition-colors"><Minus size={14} /></button>
+                                                                <span className="w-10 text-center font-black text-sm text-zinc-200">{item.quantidade}</span>
+                                                                <button type="button" onClick={() => updateItemQuantity(item.id, item.quantidade + 1)} className="p-1.5 rounded bg-zinc-900 text-zinc-400 hover:text-cyan-400 transition-colors"><Plus size={14} /></button>
+                                                            </div>
+                                                            <div className="text-right">
+                                                                <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 block">
+                                                                    Lucro do item
+                                                                </span>
+                                                                <span className={`text-sm font-black font-mono ${(item.valor_final - (item.custo_producao || 0) * item.quantidade) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                                                                    R$ {(item.valor_final - (item.custo_producao || 0) * item.quantidade).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                                </span>
+                                                            </div>
+                                                        </div>
+
+                                                        <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-teal-950/20 border border-teal-500/25">
+                                                            <div>
+                                                                <label className="block text-[9px] font-black uppercase tracking-widest text-teal-400 mb-1">
+                                                                    Custo Produção (R$/un)
+                                                                </label>
+                                                                <input
+                                                                    type="number"
+                                                                    step="0.01"
+                                                                    min="0"
+                                                                    value={item.custo_producao ?? 0}
+                                                                    onChange={(e) => updateItemCost(item.id, parseFloat(e.target.value) || 0)}
+                                                                    className="w-full bg-zinc-950 border border-zinc-800 focus:border-teal-500 rounded-xl py-2 px-3 text-right text-sm font-bold text-amber-400 outline-none transition-all shadow-inner"
+                                                                />
+                                                                {item.quantidade > 1 && (
+                                                                    <span className="text-[9px] text-zinc-500 font-mono block text-right mt-1">
+                                                                        Total ({item.quantidade}x): R$ {((item.custo_producao || 0) * item.quantidade).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            <div>
+                                                                <label className="block text-[9px] font-black uppercase tracking-widest text-cyan-400 mb-1">
+                                                                    Valor Final (R$)
+                                                                </label>
+                                                                <input
+                                                                    type="number"
+                                                                    step="0.01"
+                                                                    min="0"
+                                                                    value={item.valor_final}
+                                                                    onChange={(e) => updateItemPrice(item.id, parseFloat(e.target.value) || 0)}
+                                                                    className={`w-full bg-zinc-950 border ${isSynced ? 'border-zinc-800' : 'border-orange-500/30'} focus:border-cyan-500 rounded-xl py-2 px-3 text-right text-sm font-bold text-white outline-none transition-all shadow-inner`}
+                                                                />
+                                                                <span className="text-[9px] text-zinc-500 font-bold tracking-wider uppercase block text-right mt-1">
+                                                                    Sugerido: R$ {suggestedTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                                                </span>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                ) : (
                                                 <div className="grid grid-cols-2 gap-4 items-center">
                                                     <div className="flex items-center gap-1 bg-zinc-950 p-1.5 rounded-lg border border-zinc-800 w-fit shadow-inner">
                                                         <button onClick={() => updateItemQuantity(item.id, item.quantidade - 1)} className="p-1.5 rounded bg-zinc-900 text-zinc-400 hover:text-cyan-400 transition-colors"><Minus size={14} /></button>
@@ -1064,6 +1213,7 @@ function NewSaleContent() {
                                                         </div>
                                                     </div>
                                                 </div>
+                                                )}
                                             </div>
                                         );
                                     })
@@ -1595,7 +1745,7 @@ function NewSaleContent() {
 
             {/* Modal de Custos de Produção Exclusivos para a Venda (Categoria Outros / Custom) */}
             {customCostModalItem && (() => {
-                const modalResina = Math.max(0, Number(String(customModalResinaKg).replace(',', '.')) || 0);
+                const modalResina = customModalMaterial === 'PLA' ? 0 : Math.max(0, Number(String(customModalResinaKg).replace(',', '.')) || 0);
                 const modalHorasImp = Math.max(0, Number(String(customModalHorasImp).replace(',', '.')) || 0);
                 const modalHorasPint = Math.max(0, Number(String(customModalHorasPint).replace(',', '.')) || 0);
                 const modalQty = Math.max(1, Number(customModalQty) || 1);
@@ -1682,14 +1832,45 @@ function NewSaleContent() {
 
                                 {/* Consumo de Material Real da Peça */}
                                 <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-2xl p-4 space-y-3">
-                                    <div className="flex items-center justify-between">
+                                    <div className="flex items-center justify-between gap-2">
                                         <span className="text-[10px] font-black uppercase tracking-widest text-orange-400">
                                             Consumo Real de Produção (Por Unidade)
                                         </span>
-                                        <span className="text-[10px] text-zinc-500 font-mono">
-                                            Deixe 0 se não consumir
-                                        </span>
+                                        <div className="flex bg-zinc-950 p-0.5 rounded-lg border border-zinc-800">
+                                            {(['Resina', 'PLA'] as const).map((mat) => (
+                                                <button
+                                                    key={mat}
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setCustomModalMaterial(mat);
+                                                        if (mat === 'PLA') {
+                                                            setCustomModalResinaKg('0');
+                                                        } else {
+                                                            const orig = (customCostModalItem as CartItem).original_resina_kg ?? customCostModalItem.resina_kg ?? 0;
+                                                            if ((Number(String(customModalResinaKg).replace(',', '.')) || 0) === 0 && orig > 0) {
+                                                                setCustomModalResinaKg(String(orig));
+                                                            }
+                                                        }
+                                                    }}
+                                                    className={`px-2.5 py-1 text-[9px] font-black uppercase tracking-wider rounded-md transition-all cursor-pointer ${
+                                                        customModalMaterial === mat
+                                                            ? (mat === 'PLA'
+                                                                ? 'bg-teal-500/20 text-teal-300 border border-teal-500/40'
+                                                                : 'bg-zinc-800 text-zinc-200')
+                                                            : 'text-zinc-500 hover:text-zinc-300'
+                                                    }`}
+                                                >
+                                                    {mat}
+                                                </button>
+                                            ))}
+                                        </div>
                                     </div>
+
+                                    {customModalMaterial === 'PLA' && (
+                                        <p className="text-[10px] text-teal-400 font-semibold">
+                                            PLA selecionado: não consome resina do tanque e não soma custo de resina.
+                                        </p>
+                                    )}
 
                                     <div className="grid grid-cols-3 gap-3">
                                         <div>
@@ -1700,10 +1881,11 @@ function NewSaleContent() {
                                                 type="number"
                                                 step="0.001"
                                                 min="0"
-                                                value={customModalResinaKg}
+                                                disabled={customModalMaterial === 'PLA'}
+                                                value={customModalMaterial === 'PLA' ? '0' : customModalResinaKg}
                                                 onChange={e => setCustomModalResinaKg(e.target.value)}
                                                 placeholder="0.000"
-                                                className="w-full bg-zinc-950 border border-zinc-800 focus:border-orange-500 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none"
+                                                className="w-full bg-zinc-950 border border-zinc-800 focus:border-orange-500 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none disabled:opacity-40 disabled:cursor-not-allowed"
                                             />
                                         </div>
                                         <div>

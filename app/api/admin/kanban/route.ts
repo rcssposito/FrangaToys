@@ -225,7 +225,7 @@ export async function PATCH(req: Request) {
             // Buscar status atual e peso de resina para calcular automação
             const { data: sale, error: fetchError } = await supabase
                 .from('vendas')
-                .select('status, quantidade, resina_kg_snapshot, figuras(id, figuras_meta(resina_kg))')
+                .select('status, quantidade, material, resina_kg_snapshot, figuras(id, figuras_meta(resina_kg))')
                 .eq('id', id)
                 .single();
 
@@ -237,9 +237,12 @@ export async function PATCH(req: Request) {
             const meta = Array.isArray(figure?.figuras_meta) ? figure?.figuras_meta[0] : figure?.figuras_meta;
             const hasResinaSnapshot = (sale as any).resina_kg_snapshot !== null && (sale as any).resina_kg_snapshot !== undefined;
             const isCustomPlaceholder = Number((figure as any)?.id) <= 0;
-            const resinaWeight = hasResinaSnapshot
-                ? (Number((sale as any).resina_kg_snapshot) || 0)
-                : (isCustomPlaceholder ? 0 : (Number(meta?.resina_kg) || 0));
+            const isPla = (sale as any).material === 'PLA';
+            const resinaWeight = isPla
+                ? 0
+                : hasResinaSnapshot
+                    ? (Number((sale as any).resina_kg_snapshot) || 0)
+                    : (isCustomPlaceholder ? 0 : (Number(meta?.resina_kg) || 0));
             const totalUsed = resinaWeight * (sale.quantidade || 1);
 
             // Definir lógica de consumo (Pós-Impressão)

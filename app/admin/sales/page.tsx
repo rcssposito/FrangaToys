@@ -80,6 +80,8 @@ interface Sale {
     cliente_id?: string;
     metodo_entrega?: string;
     access_token?: string;
+    material?: 'Resina' | 'PLA';
+    resina_kg_snapshot?: number | null;
 }
 
 interface MonthGroup {
@@ -107,6 +109,7 @@ function SalesContent() {
     // groups is now derived via useMemo below
     const [editingSale, setEditingSale] = useState<Sale | null>(null);
     const [editPaymentMethod, setEditPaymentMethod] = useState<'pix' | 'credit'>('pix');
+    const [editCostManuallyEdited, setEditCostManuallyEdited] = useState(false);
     const [isGeneratingLink, setIsGeneratingLink] = useState(false);
     const [settings, setSettings] = useState<any>(null);
     const [postEditResult, setPostEditResult] = useState<{
@@ -672,6 +675,7 @@ function SalesContent() {
     const handleStartEdit = (sale: Sale) => {
         setEditingSale({ ...sale });
         setEditPaymentMethod(sale.link_pagamento ? 'credit' : 'pix');
+        setEditCostManuallyEdited(false);
     };
 
     const handleSwitchPaymentMethod = (newMethod: 'pix' | 'credit') => {
@@ -765,7 +769,10 @@ function SalesContent() {
             const res = await fetch('/api/admin/sales', {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(updatedSale)
+                body: JSON.stringify({
+                    ...updatedSale,
+                    custo_producao_manual: editCostManuallyEdited
+                })
             });
 
             if (!res.ok) throw new Error('Erro ao atualizar venda');
@@ -1164,6 +1171,11 @@ function SalesContent() {
                                                     <div className="flex flex-col min-w-0">
                                                         <div className="font-bold text-zinc-100 text-base leading-snug truncate" title={sale.figuras?.nome || 'Desconhecida'}>
                                                             {sale.figuras?.nome || 'Desconhecida'}
+                                                            {sale.material === 'PLA' && (
+                                                                <span className="inline-block ml-1.5 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider rounded bg-teal-500/15 text-teal-400 border border-teal-500/30 align-middle">
+                                                                    PLA
+                                                                </span>
+                                                            )}
                                                             {sale.pintura_freelancer && (
                                                                 <span title="Pintura Terceirizada" className="inline-block ml-1.5 text-orange-400 align-middle">
                                                                     <Paintbrush size={13} />
@@ -2279,6 +2291,54 @@ function SalesContent() {
                                         </div>
                                     )}
                                 </div>
+                                {/* Material de Impressão (Resina vs PLA) */}
+                                <div className="space-y-2 p-4 bg-zinc-900/70 border border-zinc-800/80 rounded-2xl">
+                                    <div className="flex items-center justify-between">
+                                        <label className="text-[10px] uppercase font-black text-zinc-400 tracking-widest">
+                                            Material de Impressão
+                                        </label>
+                                        <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded tracking-wider ${
+                                            editingSale.material === 'PLA'
+                                                ? 'bg-teal-500/15 text-teal-400 border border-teal-500/30'
+                                                : 'bg-zinc-800 text-zinc-300 border border-zinc-700'
+                                        }`}>
+                                            {editingSale.material === 'PLA' ? 'PLA (Sem Resina)' : 'Resina'}
+                                        </span>
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-3">
+                                        {(['Resina', 'PLA'] as const).map((mat) => {
+                                            const active = (editingSale.material || 'Resina') === mat;
+                                            return (
+                                                <button
+                                                    key={mat}
+                                                    type="button"
+                                                    onClick={() => setEditingSale({
+                                                        ...editingSale,
+                                                        material: mat,
+                                                        resina_kg_snapshot: undefined,
+                                                        custo_producao_snapshot: editCostManuallyEdited
+                                                            ? editingSale.custo_producao_snapshot
+                                                            : (mat === 'PLA' ? 0 : undefined)
+                                                    })}
+                                                    className={`p-3 rounded-xl border font-black text-xs transition-all cursor-pointer ${
+                                                        active
+                                                            ? (mat === 'PLA'
+                                                                ? 'bg-teal-500/15 border-teal-500/50 text-teal-300'
+                                                                : 'bg-zinc-800 border-cyan-500/50 text-cyan-400')
+                                                            : 'bg-zinc-950/60 border-zinc-800/80 text-zinc-500 hover:border-zinc-700 hover:text-zinc-300'
+                                                    }`}
+                                                >
+                                                    {mat}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                    {editingSale.material === 'PLA' && (
+                                        <p className="text-[10px] text-teal-400/90 font-medium leading-relaxed">
+                                            Não desconta do estoque de resina; se já passou pela impressão, a resina será estornada automaticamente.
+                                        </p>
+                                    )}
+                                </div>
                                 {/* Seletor de Forma de Pagamento */}
                                 <div className="space-y-3 p-4 bg-zinc-900/70 border border-zinc-800/80 rounded-2xl">
                                     <div className="flex items-center justify-between">
@@ -2424,28 +2484,55 @@ function SalesContent() {
                                     )}
                                 </div>
 
-                                <div className="grid grid-cols-2 gap-4">
-                                    <div className="col-span-1">
-                                        <label className="text-[10px] uppercase font-black text-zinc-500 tracking-widest ml-1">Quantidade</label>
-                                        <input
-                                            type="number"
-                                            value={editingSale.quantidade}
-                                            onChange={e => setEditingSale({ ...editingSale, quantidade: Math.max(1, Number(e.target.value)) })}
-                                            className="w-full bg-zinc-900 border border-zinc-800 rounded-xl p-3.5 text-sm focus:border-cyan-500/50 outline-none transition-all font-bold text-zinc-200"
-                                            required
-                                        />
+                                <div className="space-y-3">
+                                    <div className="grid grid-cols-3 gap-3">
+                                        <div className="col-span-1">
+                                            <label className="text-[10px] uppercase font-black text-zinc-500 tracking-widest ml-1">Quantidade</label>
+                                            <input
+                                                type="number"
+                                                value={editingSale.quantidade}
+                                                onChange={e => setEditingSale({ ...editingSale, quantidade: Math.max(1, Number(e.target.value)) })}
+                                                className="w-full bg-zinc-900 border border-zinc-800 rounded-xl p-3.5 text-sm focus:border-cyan-500/50 outline-none transition-all font-bold text-zinc-200"
+                                                required
+                                            />
+                                        </div>
+                                        <div className="col-span-1">
+                                            <label className="text-[10px] uppercase font-black text-amber-400/90 tracking-widest ml-1">Custo Prod. (R$)</label>
+                                            <input
+                                                type="number"
+                                                step="0.01"
+                                                min="0"
+                                                value={editingSale.custo_producao_snapshot ?? 0}
+                                                onChange={e => {
+                                                    setEditCostManuallyEdited(true);
+                                                    setEditingSale({ ...editingSale, custo_producao_snapshot: Math.max(0, Number(e.target.value) || 0) });
+                                                }}
+                                                className="w-full bg-zinc-900 border border-zinc-800 rounded-xl p-3.5 text-sm focus:border-amber-500/50 outline-none transition-all font-bold text-amber-400"
+                                            />
+                                        </div>
+                                        <div className="col-span-1">
+                                            <label className="text-[10px] uppercase font-black text-zinc-500 tracking-widest ml-1">Valor Final (R$)</label>
+                                            <input
+                                                type="number"
+                                                step="0.01"
+                                                value={editingSale.valor_venda_final}
+                                                onChange={e => setEditingSale({ ...editingSale, valor_venda_final: Number(e.target.value) })}
+                                                className="w-full bg-zinc-900 border border-zinc-800 rounded-xl p-3.5 text-sm focus:border-cyan-500/50 outline-none transition-all font-bold text-zinc-200"
+                                                required
+                                            />
+                                        </div>
                                     </div>
-                                    <div className="col-span-1">
-                                        <label className="text-[10px] uppercase font-black text-zinc-500 tracking-widest ml-1">Valor Final Total (R$)</label>
-                                        <input
-                                            type="number"
-                                            step="0.01"
-                                            value={editingSale.valor_venda_final}
-                                            onChange={e => setEditingSale({ ...editingSale, valor_venda_final: Number(e.target.value) })}
-                                            className="w-full bg-zinc-900 border border-zinc-800 rounded-xl p-3.5 text-sm focus:border-cyan-500/50 outline-none transition-all font-bold text-zinc-200"
-                                            required
-                                        />
-                                    </div>
+                                    {(() => {
+                                        const estProfit = (Number(editingSale.valor_venda_final) || 0) - (Number(editingSale.custo_producao_snapshot) || 0) - (Number(editingSale.valor_pago_pintor) || 0) - (Number(editingSale.comissao_vendedor) || 0);
+                                        return (
+                                            <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-zinc-900/60 border border-zinc-800/80 text-xs">
+                                                <span className="text-[10px] font-black uppercase tracking-widest text-zinc-400">Lucro Estimado</span>
+                                                <span className={`font-mono font-bold ${estProfit >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                                                    R$ {estProfit.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                </span>
+                                            </div>
+                                        );
+                                    })()}
                                 </div>
                                 <div className="space-y-2">
                                     <label className="text-[10px] uppercase font-black text-zinc-500 tracking-widest ml-1">Status Logístico</label>

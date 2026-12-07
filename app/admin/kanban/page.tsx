@@ -59,6 +59,7 @@ interface Sale {
         figuras_meta?: { horas_pintura?: number; resina_kg?: number } | { horas_pintura?: number; resina_kg?: number }[];
     };
     metodo_entrega?: string;
+    material?: 'Resina' | 'PLA';
     valor_venda_final?: number;
     status_pagamento?: string;
     valor_pago_parcial?: number;
@@ -1446,6 +1447,11 @@ export default function KanbanPage() {
                                                         {task.metodo_entrega && (
                                                             <span className="text-[8px] font-black uppercase tracking-wider bg-zinc-900/80 text-zinc-400 px-1.5 py-0.5 rounded-md border border-zinc-800/80 backdrop-blur-sm shadow-sm">
                                                                 {task.metodo_entrega === 'envio' ? 'Correios' : 'Retirada'}
+                                                            </span>
+                                                        )}
+                                                        {task.material === 'PLA' && (
+                                                            <span className="text-[8px] font-black uppercase tracking-wider bg-teal-500/20 text-teal-300 px-1.5 py-0.5 rounded-md border border-teal-500/40 backdrop-blur-sm shadow-sm">
+                                                                PLA
                                                             </span>
                                                         )}
                                                     </div>

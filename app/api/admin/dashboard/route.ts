@@ -95,6 +95,7 @@ export async function GET(req: Request) {
             .from('vendas')
             .select(`
                 quantidade,
+                material,
                 resina_kg_snapshot,
                 figuras (
                     id,
@@ -146,6 +147,7 @@ export async function GET(req: Request) {
         let totalResinRequired = 0;
         if (pendingResinData) {
             totalResinRequired = pendingResinData.reduce((acc, sale: any) => {
+                if (sale.material === 'PLA') return acc;
                 const figura = Array.isArray(sale.figuras) ? sale.figuras[0] : sale.figuras;
                 const metaList = figura?.figuras_meta;
                 const meta = Array.isArray(metaList) ? metaList[0] : metaList;
@@ -391,9 +393,11 @@ export async function GET(req: Request) {
             const hoursPaint = s.horas_pintura_snapshot !== null && s.horas_pintura_snapshot !== undefined
                 ? (Number(s.horas_pintura_snapshot) || 0)
                 : (isCustomPlaceholder ? 0 : (Number(meta?.horas_pintura) || 0));
-            const resinaKg = s.resina_kg_snapshot !== null && s.resina_kg_snapshot !== undefined
-                ? (Number(s.resina_kg_snapshot) || 0)
-                : (isCustomPlaceholder ? 0 : (Number(meta?.resina_kg) || 0));
+            const resinaKg = s.material === 'PLA'
+                ? 0
+                : (s.resina_kg_snapshot !== null && s.resina_kg_snapshot !== undefined
+                    ? (Number(s.resina_kg_snapshot) || 0)
+                    : (isCustomPlaceholder ? 0 : (Number(meta?.resina_kg) || 0)));
 
             const daysPrint = Math.ceil(hoursPrint / 24);
             const daysPaint = Math.ceil(hoursPaint / 8);
