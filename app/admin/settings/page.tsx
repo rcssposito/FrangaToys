@@ -35,6 +35,16 @@ import {
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import UsersManager from '@/components/Admin/UsersManager';
+import { calculateFigurePrices, PricingParams } from '@/lib/pricing';
+
+const SIMULATOR_PRESETS = [
+    { key: 'donut', label: 'Chibi 8cm (Princess Donut)', resina_kg: 0.15, horas_impressao: 5, horas_pintura: 3 },
+    { key: 'constantine', label: 'Chibi 16cm (Constantine)', resina_kg: 0.20, horas_impressao: 10, horas_pintura: 3 },
+    { key: 'thanatos', label: 'Estátua 32cm (Thanatos)', resina_kg: 0.50, horas_impressao: 20, horas_pintura: 8 },
+    { key: 'dimitrescu', label: 'Diorama 43cm (Lady Dimitrescu)', resina_kg: 1.30, horas_impressao: 60, horas_pintura: 10 },
+] as const;
+
+type PresetKey = typeof SIMULATOR_PRESETS[number]['key'];
 
 interface MismatchItem {
     sheet: string;
@@ -96,11 +106,22 @@ function SettingsContent() {
         margem_premium: 0,
         margem_pobre: 0,
         taxa_cartao: 1.15,
+        taxa_falha_pct: 0,
+        custo_pos_processamento: 0,
+        custo_embalagem: 0,
+        taxa_custos_fixos_pct: 0,
         desconto_primeira_compra: 10,
         desconto_captacao: 5,
         modal_intervalo_dias: 30,
         modal_tempo_inatividade_segundos: 45
     });
+
+    const [savedParams, setSavedParams] = useState<PricingParams | null>(null);
+    const [fixedInfo, setFixedInfo] = useState<{ custo_licencas_mensais: number; qtd_studios_ativos: number }>({
+        custo_licencas_mensais: 0,
+        qtd_studios_ativos: 0,
+    });
+    const [selectedPresetKey, setSelectedPresetKey] = useState<PresetKey>('thanatos');
 
     // Estados da ferramenta de Sincronização de Imagens
     const [selectedTab, setSelectedTab] = useState<string>('ALL');
@@ -135,24 +156,51 @@ function SettingsContent() {
         fetchSettings();
     }, []);
 
+    const mapDataToForm = (data: any) => ({
+        custo_h_impressao: Number(data.custo_h_impressao) || 0,
+        custo_h_pintura: Number(data.custo_h_pintura) || 0,
+        custo_resina_kg: Number(data.custo_resina_kg) || 0,
+        estoque_resina_kg: Number(data.estoque_resina_kg) || 0,
+        margem_basica: Number(data.margem_basica) || 0,
+        margem_premium: Number(data.margem_premium) || 0,
+        margem_pobre: Number(data.margem_pobre) || 0,
+        taxa_cartao: Number(data.taxa_cartao) || 1.15,
+        taxa_falha_pct: Number(data.taxa_falha_pct) || 0,
+        custo_pos_processamento: Number(data.custo_pos_processamento) || 0,
+        custo_embalagem: Number(data.custo_embalagem) || 0,
+        taxa_custos_fixos_pct: Number(data.taxa_custos_fixos_pct) || 0,
+        desconto_primeira_compra: data.desconto_primeira_compra !== undefined ? Number(data.desconto_primeira_compra) : 10,
+        desconto_captacao: data.desconto_captacao !== undefined ? Number(data.desconto_captacao) : 5,
+        modal_intervalo_dias: data.modal_intervalo_dias !== undefined ? Number(data.modal_intervalo_dias) : 30,
+        modal_tempo_inatividade_segundos: data.modal_tempo_inatividade_segundos !== undefined ? Number(data.modal_tempo_inatividade_segundos) : 45
+    });
+
+    const toPricingParams = (src: typeof formData): PricingParams => ({
+        id: 1,
+        custo_resina_kg: Number(src.custo_resina_kg) || 0,
+        custo_h_impressao: Number(src.custo_h_impressao) || 0,
+        custo_h_pintura: Number(src.custo_h_pintura) || 0,
+        margem_pobre: Number(src.margem_pobre) || 1.35,
+        margem_basica: Number(src.margem_basica) || 1.45,
+        margem_premium: Number(src.margem_premium) || 1.60,
+        taxa_cartao: Number(src.taxa_cartao) || 1.15,
+        taxa_falha_pct: Number(src.taxa_falha_pct) || 0,
+        custo_pos_processamento: Number(src.custo_pos_processamento) || 0,
+        custo_embalagem: Number(src.custo_embalagem) || 0,
+        taxa_custos_fixos_pct: Number(src.taxa_custos_fixos_pct) || 0,
+    });
+
     const fetchSettings = async () => {
         try {
             const res = await fetch('/api/admin/settings');
             const data = await res.json();
             if (!res.ok) throw new Error(data.error);
-            setFormData({
-                custo_h_impressao: data.custo_h_impressao || 0,
-                custo_h_pintura: data.custo_h_pintura || 0,
-                custo_resina_kg: data.custo_resina_kg || 0,
-                estoque_resina_kg: data.estoque_resina_kg || 0,
-                margem_basica: data.margem_basica || 0,
-                margem_premium: data.margem_premium || 0,
-                margem_pobre: data.margem_pobre || 0,
-                taxa_cartao: data.taxa_cartao || 1.15,
-                desconto_primeira_compra: data.desconto_primeira_compra !== undefined ? Number(data.desconto_primeira_compra) : 10,
-                desconto_captacao: data.desconto_captacao !== undefined ? Number(data.desconto_captacao) : 5,
-                modal_intervalo_dias: data.modal_intervalo_dias !== undefined ? Number(data.modal_intervalo_dias) : 30,
-                modal_tempo_inatividade_segundos: data.modal_tempo_inatividade_segundos !== undefined ? Number(data.modal_tempo_inatividade_segundos) : 45
+            const mapped = mapDataToForm(data);
+            setFormData(mapped);
+            setSavedParams(toPricingParams(mapped));
+            setFixedInfo({
+                custo_licencas_mensais: Number(data.custo_licencas_mensais) || 0,
+                qtd_studios_ativos: Number(data.qtd_studios_ativos) || 0,
             });
         } catch (err) {
             toast.error('Erro ao carregar configurações');
@@ -175,7 +223,9 @@ function SettingsContent() {
             if (!res.ok) throw new Error(data.error);
 
             toast.success('Configurações salvas com sucesso!');
-            setFormData(data);
+            const mapped = mapDataToForm(data);
+            setFormData(mapped);
+            setSavedParams(toPricingParams(mapped));
         } catch (err: any) {
             toast.error(err.message);
         } finally {
@@ -203,44 +253,43 @@ function SettingsContent() {
         setFormData(prev => ({ ...prev, [field]: parseFloat(value) || 0 }));
     };
 
-    // Live Price Simulator Calculations (Reference Figure: 150g resin, 8h print, 2h painting)
+    // Live Price Simulator Calculations using central calculateFigurePrices (Salvo vs Simulado)
     const liveSimulation = useMemo(() => {
-        const refResinaKg = 0.15; // 150g
-        const refHImpressao = 8;  // 8h
-        const refHPintura = 2;    // 2h
+        const preset = SIMULATOR_PRESETS.find(p => p.key === selectedPresetKey) || SIMULATOR_PRESETS[2];
+        const simParams = toPricingParams(formData);
+        const baseSaved = savedParams || simParams;
 
-        const custoResina = refResinaKg * (formData.custo_resina_kg || 0);
-        const custoImpressao = refHImpressao * (formData.custo_h_impressao || 0);
-        const custoPintura = refHPintura * (formData.custo_h_pintura || 0);
+        const meta = {
+            resina_kg: preset.resina_kg,
+            horas_impressao: preset.horas_impressao,
+            horas_pintura: preset.horas_pintura,
+        };
 
-        const custoProducaoEstilizado = Math.ceil(custoResina + custoImpressao);
-        const custoProducaoColorido = Math.ceil(custoResina + custoImpressao + custoPintura);
+        const simPrices = calculateFigurePrices(meta, simParams);
+        const oldPrices = calculateFigurePrices(meta, baseSaved);
 
-        const roundTo5 = (val: number) => Math.ceil(val / 5) * 5;
+        const fixoFactor = 1 + (Number(formData.taxa_custos_fixos_pct) || 0) / 100;
+        const custoBaseSemPintura = Number((simPrices.custo_producao * fixoFactor).toFixed(2));
+        const custoPintura = preset.horas_pintura * (Number(formData.custo_h_pintura) || 0);
+        const custoBaseColorido = Number(((simPrices.custo_producao + custoPintura) * fixoFactor).toFixed(2));
 
-        const pixEstilizado = roundTo5(custoProducaoEstilizado * (formData.margem_pobre || 1));
-        const pixColorido = roundTo5(custoProducaoColorido * (formData.margem_basica || 1));
-
-        const cartaoEstilizado = roundTo5(pixEstilizado * (formData.taxa_cartao || 1));
-        const cartaoColorido = roundTo5(pixColorido * (formData.taxa_cartao || 1));
-
-        const lucroPixEstilizado = Math.max(0, pixEstilizado - custoProducaoEstilizado);
-        const lucroPixColorido = Math.max(0, pixColorido - custoProducaoColorido);
+        const lucroPixEstilizado = Math.max(0, simPrices.pix_estilizado - custoBaseSemPintura);
+        const lucroPixColoridoComercial = Math.max(0, simPrices.pix_colorido - custoBaseColorido);
+        const sobraPinturaReal = Math.max(0, simPrices.pix_colorido - custoBaseSemPintura);
 
         return {
-            custoResina,
-            custoImpressao,
-            custoPintura,
-            custoProducaoEstilizado,
-            custoProducaoColorido,
-            pixEstilizado,
-            pixColorido,
-            cartaoEstilizado,
-            cartaoColorido,
+            preset,
+            simPrices,
+            oldPrices,
+            custoBaseSemPintura,
+            custoBaseColorido,
             lucroPixEstilizado,
-            lucroPixColorido
+            lucroPixColoridoComercial,
+            sobraPinturaReal,
+            deltaPixEstilizado: simPrices.pix_estilizado - oldPrices.pix_estilizado,
+            deltaPixColorido: simPrices.pix_colorido - oldPrices.pix_colorido,
         };
-    }, [formData]);
+    }, [formData, savedParams, selectedPresetKey]);
 
     // Handlers de Sincronização de Imagens
     const handleScanImages = async () => {
@@ -522,7 +571,7 @@ function SettingsContent() {
                             R$ {formData.custo_h_impressao.toFixed(2)} <span className="text-sm font-bold text-zinc-500">/h</span>
                         </div>
                         <div className="text-[11px] text-zinc-400 font-mono mt-0.5">
-                            Pintura: R$ {formData.custo_h_pintura.toFixed(2)}/h • Kg: R$ {formData.custo_resina_kg.toFixed(2)}
+                            Pint: R$ {formData.custo_h_pintura.toFixed(0)}/h • Falha: {formData.taxa_falha_pct}% • Fixo: +{formData.taxa_custos_fixos_pct}%
                         </div>
                     </div>
                 </div>
@@ -690,7 +739,7 @@ function SettingsContent() {
                                 {/* Margem Estilizado */}
                                 <div className="space-y-1.5">
                                     <label className="text-[10px] font-black uppercase tracking-widest text-orange-400 ml-1">
-                                        Margem Estilizado
+                                        Margem Estilizado (Sem Pint.)
                                     </label>
                                     <input
                                         type="number" 
@@ -699,7 +748,7 @@ function SettingsContent() {
                                         onChange={e => handleChange('margem_pobre', e.target.value)}
                                         className="w-full bg-zinc-900/90 border border-orange-500/30 text-white rounded-xl p-3 outline-none focus:border-orange-500 font-mono font-bold transition-all text-sm"
                                     />
-                                    <p className="text-[10px] text-zinc-500 ml-1">Ex: 1.15 = 15% de lucro base (Sem Pintura).</p>
+                                    <p className="text-[10px] text-zinc-500 ml-1">Lixado c/ primer — ex: 1.35 (+35%).</p>
                                 </div>
 
                                 {/* Margem Colorido */}
@@ -714,7 +763,7 @@ function SettingsContent() {
                                         onChange={e => handleChange('margem_basica', e.target.value)}
                                         className="w-full bg-zinc-900/90 border border-zinc-800 text-white rounded-xl p-3 outline-none focus:border-orange-500 font-mono font-bold transition-all text-sm"
                                     />
-                                    <p className="text-[10px] text-zinc-500 ml-1">Ex: 1.30 = 30% de lucro final pintado.</p>
+                                    <p className="text-[10px] text-zinc-500 ml-1">Pintado à mão — ex: 1.45 (+45%).</p>
                                 </div>
 
                                 {/* Taxa Cartão Global */}
@@ -729,7 +778,7 @@ function SettingsContent() {
                                         onChange={e => handleChange('taxa_cartao', e.target.value)}
                                         className="w-full bg-zinc-900/90 border border-zinc-800 text-white rounded-xl p-3 outline-none focus:border-orange-500 font-mono font-bold transition-all text-sm"
                                     />
-                                    <p className="text-[10px] text-zinc-500 ml-1">Ex: 1.15 = 15% acréscimo p/ parcelamento.</p>
+                                    <p className="text-[10px] text-zinc-500 ml-1">Ex: 1.15 = +15% p/ 3x sem juros.</p>
                                 </div>
                             </div>
 
@@ -740,28 +789,124 @@ function SettingsContent() {
                         </div>
                     </div>
 
-                    {/* LIVE PRICE CALCULATOR PREVIEW (SIMULADOR EM TEMPO REAL) */}
+                    {/* Bloco 3: Custos Variáveis & Rateio Operacional */}
+                    <div className="bg-zinc-900/40 border border-zinc-800/80 rounded-2xl p-6 space-y-5">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-zinc-800/70">
+                            <div className="flex items-center gap-3">
+                                <div className="p-2 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 rounded-xl">
+                                    <Layers size={18} />
+                                </div>
+                                <div>
+                                    <h2 className="text-base font-black text-white tracking-tight">Custos Variáveis & Rateio Operacional</h2>
+                                    <p className="text-xs text-zinc-400">Custos ocultos de produção por peça e rateio de assinaturas/DAS-MEI.</p>
+                                </div>
+                            </div>
+                            <div className="text-[11px] font-mono bg-zinc-950/80 border border-zinc-800 rounded-xl px-3 py-2 text-zinc-300">
+                                Licenças ativas ({fixedInfo.qtd_studios_ativos} estúdios):{' '}
+                                <span className="text-orange-400 font-bold">R$ {fixedInfo.custo_licencas_mensais.toFixed(2)}</span>
+                                {' '}+ DAS R$ 80,00 ={' '}
+                                <span className="text-emerald-400 font-bold">R$ {(fixedInfo.custo_licencas_mensais + 80).toFixed(2)}/mês</span>
+                            </div>
+                        </div>
+
+                        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                            <div className="space-y-1.5">
+                                <label className="text-[10px] font-black uppercase tracking-widest text-zinc-400 ml-1">
+                                    Taxa de Falha / Suportes (%)
+                                </label>
+                                <input
+                                    type="number"
+                                    step="0.5"
+                                    min="0"
+                                    value={formData.taxa_falha_pct}
+                                    onChange={e => handleChange('taxa_falha_pct', e.target.value)}
+                                    className="w-full bg-zinc-900/90 border border-zinc-800 text-white rounded-xl p-3 outline-none focus:border-orange-500 font-mono font-bold transition-all text-sm"
+                                />
+                                <p className="text-[10px] text-zinc-500 ml-1">Dilui suportes, purgas e falhas ocasionais na resina e horas.</p>
+                            </div>
+
+                            <div className="space-y-1.5">
+                                <label className="text-[10px] font-black uppercase tracking-widest text-zinc-400 ml-1">
+                                    Pós-proc. & Primer (R$)
+                                </label>
+                                <input
+                                    type="number"
+                                    step="0.5"
+                                    min="0"
+                                    value={formData.custo_pos_processamento}
+                                    onChange={e => handleChange('custo_pos_processamento', e.target.value)}
+                                    className="w-full bg-zinc-900/90 border border-zinc-800 text-white rounded-xl p-3 outline-none focus:border-orange-500 font-mono font-bold transition-all text-sm"
+                                />
+                                <p className="text-[10px] text-zinc-500 ml-1">Álcool IPA, luvas, lixa, cola e primer por peça.</p>
+                            </div>
+
+                            <div className="space-y-1.5">
+                                <label className="text-[10px] font-black uppercase tracking-widest text-zinc-400 ml-1">
+                                    Embalagem & Proteção (R$)
+                                </label>
+                                <input
+                                    type="number"
+                                    step="0.5"
+                                    min="0"
+                                    value={formData.custo_embalagem}
+                                    onChange={e => handleChange('custo_embalagem', e.target.value)}
+                                    className="w-full bg-zinc-900/90 border border-zinc-800 text-white rounded-xl p-3 outline-none focus:border-orange-500 font-mono font-bold transition-all text-sm"
+                                />
+                                <p className="text-[10px] text-zinc-500 ml-1">Caixa reforçada (~R$ 5) + plástico-bolha/espuma/fita.</p>
+                            </div>
+
+                            <div className="space-y-1.5">
+                                <label className="text-[10px] font-black uppercase tracking-widest text-emerald-400 ml-1">
+                                    Rateio Custos Fixos (%)
+                                </label>
+                                <input
+                                    type="number"
+                                    step="0.5"
+                                    min="0"
+                                    value={formData.taxa_custos_fixos_pct}
+                                    onChange={e => handleChange('taxa_custos_fixos_pct', e.target.value)}
+                                    className="w-full bg-zinc-900/90 border border-emerald-500/30 text-white rounded-xl p-3 outline-none focus:border-emerald-500 font-mono font-bold transition-all text-sm"
+                                />
+                                <p className="text-[10px] text-zinc-500 ml-1">Só na precificação comercial (não duplica no DRE).</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* LIVE PRICE CALCULATOR PREVIEW (SIMULADOR EM TEMPO REAL: SALVO VS SIMULADO) */}
                     <div className="bg-gradient-to-br from-zinc-900/70 via-zinc-900/40 to-zinc-950 border border-zinc-800/90 rounded-2xl p-6 space-y-5 shadow-lg">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-zinc-800/80">
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-zinc-800/80">
                             <div className="flex items-center gap-3">
                                 <div className="p-2.5 bg-orange-500/10 border border-orange-500/30 text-orange-400 rounded-xl shrink-0">
                                     <Calculator size={20} />
                                 </div>
                                 <div>
                                     <div className="flex items-center gap-2">
-                                        <h3 className="text-base font-black text-white tracking-tight">Simulador de Preço em Tempo Real</h3>
+                                        <h3 className="text-base font-black text-white tracking-tight">Simulador Salvo × Simulado</h3>
                                         <span className="text-[9px] font-mono font-black uppercase bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2 py-0.5 rounded-full">
                                             Live Engine
                                         </span>
                                     </div>
                                     <p className="text-xs text-zinc-400 mt-0.5">
-                                        Projeção instantânea para figura de referência: <strong className="text-zinc-200">150g de Resina</strong> • <strong className="text-zinc-200">8h Impressão</strong> • <strong className="text-zinc-200">2h Pintura</strong>
+                                        Peça selecionada: <strong className="text-zinc-200">{liveSimulation.preset.label}</strong> • {(liveSimulation.preset.resina_kg * 1000).toFixed(0)}g Resina • {liveSimulation.preset.horas_impressao}h Imp • {liveSimulation.preset.horas_pintura}h Pint
                                     </p>
                                 </div>
                             </div>
-                            <div className="text-[11px] font-mono text-zinc-400 flex items-center gap-1.5 self-start sm:self-center">
-                                <TrendingUp size={13} className="text-orange-400" />
-                                <span>Atualizado dinamicamente</span>
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                                {SIMULATOR_PRESETS.map(p => (
+                                    <button
+                                        key={p.key}
+                                        type="button"
+                                        onClick={() => setSelectedPresetKey(p.key)}
+                                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer border ${
+                                            selectedPresetKey === p.key
+                                                ? 'bg-orange-500/20 text-orange-300 border-orange-500/50'
+                                                : 'bg-zinc-950/70 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                                        }`}
+                                    >
+                                        {p.label.split(' (')[0]}
+                                    </button>
+                                ))}
                             </div>
                         </div>
 
@@ -770,8 +915,10 @@ function SettingsContent() {
                             <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-5 space-y-4">
                                 <div className="flex items-center justify-between">
                                     <div>
-                                        <span className="text-xs font-black uppercase tracking-wider text-zinc-200">Versão Estilizada</span>
-                                        <p className="text-[11px] text-zinc-500">Impressão 3D pura, primer e verniz (sem pintura manual)</p>
+                                        <span className="text-xs font-black uppercase tracking-wider text-zinc-200">Sem Pintura (Lixado + Primer)</span>
+                                        <p className="text-[11px] text-zinc-500">
+                                            Custo Direto: R$ {liveSimulation.simPrices.custo_producao.toFixed(0)} • Base c/ Fixo: R$ {liveSimulation.custoBaseSemPintura.toFixed(0)}
+                                        </p>
                                     </div>
                                     <span className="text-[10px] font-mono bg-zinc-800/80 text-zinc-400 px-2 py-0.5 rounded border border-zinc-700/60 font-bold">
                                         Margem x{formData.margem_pobre}
@@ -780,27 +927,32 @@ function SettingsContent() {
 
                                 <div className="grid grid-cols-3 gap-2 p-3 bg-zinc-900/60 rounded-xl border border-zinc-800/60 text-center">
                                     <div>
-                                        <div className="text-[10px] font-bold text-zinc-500 uppercase">Custo Produção</div>
-                                        <div className="text-sm font-black font-mono text-zinc-300 mt-0.5">
-                                            R$ {liveSimulation.custoProducaoEstilizado.toFixed(2)}
+                                        <div className="text-[10px] font-bold text-zinc-500 uppercase">Salvo (PIX)</div>
+                                        <div className="text-sm font-black font-mono text-zinc-400 mt-0.5">
+                                            R$ {liveSimulation.oldPrices.pix_estilizado.toFixed(0)}
                                         </div>
                                     </div>
                                     <div>
-                                        <div className="text-[10px] font-bold text-emerald-400 uppercase">Preço PIX</div>
-                                        <div className="text-base font-black font-mono text-emerald-400 mt-0.5">
-                                            R$ {liveSimulation.pixEstilizado.toFixed(2)}
+                                        <div className="text-[10px] font-bold text-emerald-400 uppercase">Simulado PIX</div>
+                                        <div className="text-base font-black font-mono text-emerald-400 mt-0.5 flex items-center justify-center gap-1">
+                                            <span>R$ {liveSimulation.simPrices.pix_estilizado.toFixed(0)}</span>
+                                            {liveSimulation.deltaPixEstilizado !== 0 && (
+                                                <span className={`text-[10px] px-1 rounded ${liveSimulation.deltaPixEstilizado > 0 ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'}`}>
+                                                    {liveSimulation.deltaPixEstilizado > 0 ? '+' : ''}{liveSimulation.deltaPixEstilizado}
+                                                </span>
+                                            )}
                                         </div>
                                     </div>
                                     <div>
-                                        <div className="text-[10px] font-bold text-cyan-400 uppercase">Cartão</div>
+                                        <div className="text-[10px] font-bold text-cyan-400 uppercase">Cartão (3x)</div>
                                         <div className="text-sm font-black font-mono text-cyan-300 mt-0.5">
-                                            R$ {liveSimulation.cartaoEstilizado.toFixed(2)}
+                                            R$ {liveSimulation.simPrices.estilizado.toFixed(0)}
                                         </div>
                                     </div>
                                 </div>
 
                                 <div className="flex items-center justify-between text-[11px] text-zinc-400 px-1 font-mono">
-                                    <span>Lucro Bruto Estimado (PIX):</span>
+                                    <span>Lucro Líquido Estimado (PIX):</span>
                                     <span className="text-emerald-400 font-bold">
                                         +R$ {liveSimulation.lucroPixEstilizado.toFixed(2)} ({((formData.margem_pobre - 1) * 100).toFixed(0)}%)
                                     </span>
@@ -811,8 +963,10 @@ function SettingsContent() {
                             <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-5 space-y-4">
                                 <div className="flex items-center justify-between">
                                     <div>
-                                        <span className="text-xs font-black uppercase tracking-wider text-orange-400">Versão Colorida</span>
-                                        <p className="text-[11px] text-zinc-500">Impressão + Pintura artística manual completa (2h)</p>
+                                        <span className="text-xs font-black uppercase tracking-wider text-orange-400">Versão Colorida ({liveSimulation.preset.horas_pintura}h pint.)</span>
+                                        <p className="text-[11px] text-zinc-500">
+                                            Base c/ Pintura + Fixo: R$ {liveSimulation.custoBaseColorido.toFixed(0)}
+                                        </p>
                                     </div>
                                     <span className="text-[10px] font-mono bg-orange-500/10 text-orange-400 px-2 py-0.5 rounded border border-orange-500/20 font-bold">
                                         Margem x{formData.margem_basica}
@@ -821,29 +975,34 @@ function SettingsContent() {
 
                                 <div className="grid grid-cols-3 gap-2 p-3 bg-zinc-900/60 rounded-xl border border-zinc-800/60 text-center">
                                     <div>
-                                        <div className="text-[10px] font-bold text-zinc-500 uppercase">Custo Produção</div>
-                                        <div className="text-sm font-black font-mono text-zinc-300 mt-0.5">
-                                            R$ {liveSimulation.custoProducaoColorido.toFixed(2)}
+                                        <div className="text-[10px] font-bold text-zinc-500 uppercase">Salvo (PIX)</div>
+                                        <div className="text-sm font-black font-mono text-zinc-400 mt-0.5">
+                                            R$ {liveSimulation.oldPrices.pix_colorido.toFixed(0)}
                                         </div>
                                     </div>
                                     <div>
-                                        <div className="text-[10px] font-bold text-emerald-400 uppercase">Preço PIX</div>
-                                        <div className="text-base font-black font-mono text-emerald-400 mt-0.5">
-                                            R$ {liveSimulation.pixColorido.toFixed(2)}
+                                        <div className="text-[10px] font-bold text-emerald-400 uppercase">Simulado PIX</div>
+                                        <div className="text-base font-black font-mono text-emerald-400 mt-0.5 flex items-center justify-center gap-1">
+                                            <span>R$ {liveSimulation.simPrices.pix_colorido.toFixed(0)}</span>
+                                            {liveSimulation.deltaPixColorido !== 0 && (
+                                                <span className={`text-[10px] px-1 rounded ${liveSimulation.deltaPixColorido > 0 ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'}`}>
+                                                    {liveSimulation.deltaPixColorido > 0 ? '+' : ''}{liveSimulation.deltaPixColorido}
+                                                </span>
+                                            )}
                                         </div>
                                     </div>
                                     <div>
-                                        <div className="text-[10px] font-bold text-cyan-400 uppercase">Cartão</div>
+                                        <div className="text-[10px] font-bold text-cyan-400 uppercase">Cartão (3x)</div>
                                         <div className="text-sm font-black font-mono text-cyan-300 mt-0.5">
-                                            R$ {liveSimulation.cartaoColorido.toFixed(2)}
+                                            R$ {liveSimulation.simPrices.colorido.toFixed(0)}
                                         </div>
                                     </div>
                                 </div>
 
                                 <div className="flex items-center justify-between text-[11px] text-zinc-400 px-1 font-mono">
-                                    <span>Lucro Bruto Estimado (PIX):</span>
+                                    <span>Seu ganho total acima dos custos (PIX):</span>
                                     <span className="text-emerald-400 font-bold">
-                                        +R$ {liveSimulation.lucroPixColorido.toFixed(2)} ({((formData.margem_basica - 1) * 100).toFixed(0)}%)
+                                        +R$ {liveSimulation.sobraPinturaReal.toFixed(2)} (R$ {(liveSimulation.sobraPinturaReal / liveSimulation.preset.horas_pintura).toFixed(0)}/h)
                                     </span>
                                 </div>
                             </div>

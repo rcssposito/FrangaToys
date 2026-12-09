@@ -26,6 +26,7 @@ const routeRoles: Record<string, string[]> = {
     '/admin/marketing': ['admin', 'sales', 'pricing', 'finance', 'orcamento'],
     '/admin/abandoned-carts': ['admin', 'sales', 'finance'],
     '/admin/dre': ['admin', 'finance', 'sales'],
+    '/admin/financeiro': ['admin', 'finance'],
     '/admin/gerador-base': ['admin', 'sales', 'pricing', 'production', 'painter', 'orcamento'],
     '/admin/automation': ['admin', 'sales', 'pricing', 'production', 'painter', 'orcamento'],
     '/admin/etiquetas': ['admin', 'sales', 'finance', 'production', 'painter', 'orcamento'],

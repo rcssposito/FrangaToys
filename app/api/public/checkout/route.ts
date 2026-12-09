@@ -4,6 +4,7 @@ import { createMPPreference } from '@/lib/mp';
 import { randomUUID } from 'crypto';
 import { sendTelegramAlert } from '@/lib/telegram';
 import { enviarReciboAutomatico } from '@/lib/notifications';
+import { calculateDirectProductionCost } from '@/lib/pricing';
 
 export async function POST(req: NextRequest) {
     try {
@@ -255,10 +256,12 @@ export async function POST(req: NextRequest) {
                 }).eq('figura_id', Number(item.id));
             }
 
-            // Snapshot calculation (Logic from admin/sales)
-            const custo_resina_raw = (metaData.resina_kg || 0) * (settings.custo_resina_kg || 0.15);
-            const custo_impressao_raw = (metaData.horas_impressao || 0) * (settings.custo_h_impressao || 0.5);
-            const custo_unitario_real = Math.ceil(custo_resina_raw + custo_impressao_raw);
+            // Snapshot calculation (inclui taxa de falha, pós-processamento e embalagem; sem rateio fixo para não duplicar no DRE)
+            const custo_unitario_real = calculateDirectProductionCost(
+                Number(metaData.resina_kg) || 0,
+                Number(metaData.horas_impressao) || 0,
+                settings
+            );
             const custo_total_real = custo_unitario_real * item.quantity;
 
             // Apply Discount for this specific item row

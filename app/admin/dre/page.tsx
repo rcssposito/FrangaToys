@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import { 
     Calendar, 
     TrendingUp, 
@@ -22,7 +23,8 @@ import {
     FileText,
     ArrowUpRight,
     ArrowDownRight,
-    Loader2
+    Loader2,
+    Wallet
 } from 'lucide-react';
 import { toast } from 'sonner';
 import Link from 'next/link';
@@ -220,6 +222,14 @@ export function DreView() {
                             <Printer size={15} />
                             <span className="hidden sm:inline">Imprimir DRE</span>
                         </button>
+
+                        <Link
+                            href="/admin/financeiro"
+                            className="px-3.5 py-2.5 bg-orange-500 hover:bg-orange-400 text-zinc-950 rounded-2xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all cursor-pointer shadow-sm"
+                        >
+                            <Wallet size={15} />
+                            <span className="hidden sm:inline">Módulo Financeiro</span>
+                        </Link>
                     </div>
                 </div>
             </div>
@@ -426,6 +436,37 @@ export function DreView() {
                                     <span>• Fretes e Entregas Cobradas</span>
                                     <span>{formatCurrency(data.dre?.receita_bruta?.fretes)}</span>
                                 </div>
+                                {(data.dre?.receita_bruta?.receitas_extras || 0) > 0 && (
+                                    <div className="py-2 px-6 flex items-center justify-between text-xs text-emerald-400">
+                                        <span>• Receitas Extras Lançadas</span>
+                                        <span>{formatCurrency(data.dre?.receita_bruta?.receitas_extras)}</span>
+                                    </div>
+                                )}
+
+                                {(data.dre?.deducoes?.total || 0) > 0 && (
+                                    <>
+                                        <div className="py-3.5 flex items-center justify-between font-bold text-zinc-300 px-4">
+                                            <div className="flex items-center gap-2 text-rose-400">
+                                                <span>(-) DEDUÇÕES DA RECEITA (Taxas Cartão & Impostos)</span>
+                                            </div>
+                                            <span className="text-rose-400 font-mono">
+                                                -{formatCurrency(data.dre?.deducoes?.total)}
+                                            </span>
+                                        </div>
+                                        {(data.dre?.deducoes?.taxas_cartao || 0) > 0 && (
+                                            <div className="py-2 px-6 flex items-center justify-between text-xs text-zinc-400">
+                                                <span>• Taxa Estimada Cartão / Gateway</span>
+                                                <span className="font-mono">-{formatCurrency(data.dre?.deducoes?.taxas_cartao)}</span>
+                                            </div>
+                                        )}
+                                        {(data.dre?.deducoes?.impostos || 0) > 0 && (
+                                            <div className="py-2 px-6 flex items-center justify-between text-xs text-zinc-400">
+                                                <span>• Impostos / DAS MEI</span>
+                                                <span className="font-mono">-{formatCurrency(data.dre?.deducoes?.impostos)}</span>
+                                            </div>
+                                        )}
+                                    </>
+                                )}
 
                                 {/* 2. CUSTOS VARIÁVEIS / CPV (SNAPSHOT REAL) */}
                                 <div className="py-3.5 flex items-center justify-between font-bold text-zinc-300 px-4">
@@ -479,6 +520,12 @@ export function DreView() {
                                     <span>• Assinaturas de Estúdios & Licenças Comerciais Patreon ({data.dre?.despesas_fixas?.qtd_estudios} estúdios)</span>
                                     <span className="font-mono">-{formatCurrency(data.dre?.despesas_fixas?.assinaturas_patreon)}</span>
                                 </div>
+                                {(data.dre?.despesas_fixas?.por_categoria || []).map((cat: any) => (
+                                    <div key={cat.categoria} className="py-2 px-6 flex items-center justify-between text-xs text-zinc-400">
+                                        <span>• {cat.categoria}</span>
+                                        <span className="font-mono">-{formatCurrency(cat.total)}</span>
+                                    </div>
+                                ))}
 
                                 {/* 5. RESULTADO LÍQUIDO REAL */}
                                 <div className={`py-5 px-5 rounded-2xl flex items-center justify-between font-black text-base sm:text-lg border ${
@@ -627,5 +674,17 @@ export function DreView() {
 }
 
 export default function DrePage() {
-    return <DreView />;
+    const router = useRouter();
+    useEffect(() => {
+        router.replace('/admin/financeiro');
+    }, [router]);
+
+    return (
+        <div className="flex flex-col items-center justify-center min-h-[60vh] gap-3">
+            <Loader2 className="animate-spin text-orange-500" size={32} />
+            <p className="text-xs uppercase font-black tracking-widest text-zinc-500">
+                Redirecionando para o Módulo Financeiro...
+            </p>
+        </div>
+    );
 }

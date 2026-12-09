@@ -26,14 +26,18 @@ export async function GET() {
                 .from('pricing_params')
                 .insert([{
                     id: 1,
-                    custo_h_impressao: 1.00,
-                    custo_h_pintura: 50.00,
-                    custo_resina_kg: 250.00,
+                    custo_h_impressao: 2.50,
+                    custo_h_pintura: 65.00,
+                    custo_resina_kg: 190.00,
                     estoque_resina_kg: 0,
-                    margem_pobre: 1.15,   // Alvo: Estilizado (15%)
-                    margem_basica: 1.30,  // Alvo: Colorido (30%)
+                    margem_pobre: 1.35,   // Alvo: Estilizado (35%)
+                    margem_basica: 1.45,  // Alvo: Colorido (45%)
                     margem_premium: 1.60, // Alvo: 2D (60%)
-                    taxa_cartao: 1.15
+                    taxa_cartao: 1.15,
+                    taxa_falha_pct: 12.00,
+                    custo_pos_processamento: 12.00,
+                    custo_embalagem: 10.00,
+                    taxa_custos_fixos_pct: 10.00
                 }])
                 .select()
                 .single();
@@ -42,7 +46,22 @@ export async function GET() {
             data = newData;
         }
 
-        return NextResponse.json(data);
+        // Busca custo mensal das licenças de estúdios ativos para exibir referência de rateio fixo
+        const { data: activeStudios } = await supabase
+            .from('studios')
+            .select('custo_mensal')
+            .eq('ativo', true);
+
+        const custo_licencas_mensais = Number(
+            (activeStudios || []).reduce((acc, s) => acc + (Number(s.custo_mensal) || 0), 0).toFixed(2)
+        );
+        const qtd_studios_ativos = (activeStudios || []).length;
+
+        return NextResponse.json({
+            ...data,
+            custo_licencas_mensais,
+            qtd_studios_ativos,
+        });
     } catch (error: any) {
         console.error('Settings API Error:', error);
         return NextResponse.json({ error: error.message }, { status: 500 });
@@ -62,6 +81,19 @@ export async function PUT(req: Request) {
             return NextResponse.json({ error: 'Margens devem ser maiores que 1.0' }, { status: 400 });
         }
 
+        const nonNegativeFields = [
+            ['taxa_falha_pct', 'Taxa de falha'],
+            ['custo_pos_processamento', 'Custo pós-processamento'],
+            ['custo_embalagem', 'Custo embalagem'],
+            ['taxa_custos_fixos_pct', 'Rateio custos fixos'],
+        ] as const;
+
+        for (const [key, label] of nonNegativeFields) {
+            if (body[key] !== undefined && Number(body[key]) < 0) {
+                return NextResponse.json({ error: `${label} não pode ser negativo.` }, { status: 400 });
+            }
+        }
+
         const updatePayload: Record<string, any> = {
             custo_h_impressao: body.custo_h_impressao,
             custo_h_pintura: body.custo_h_pintura,
@@ -72,6 +104,19 @@ export async function PUT(req: Request) {
             margem_pobre: body.margem_pobre,
             taxa_cartao: body.taxa_cartao
         };
+
+        if (body.taxa_falha_pct !== undefined) {
+            updatePayload.taxa_falha_pct = Number(body.taxa_falha_pct);
+        }
+        if (body.custo_pos_processamento !== undefined) {
+            updatePayload.custo_pos_processamento = Number(body.custo_pos_processamento);
+        }
+        if (body.custo_embalagem !== undefined) {
+            updatePayload.custo_embalagem = Number(body.custo_embalagem);
+        }
+        if (body.taxa_custos_fixos_pct !== undefined) {
+            updatePayload.taxa_custos_fixos_pct = Number(body.taxa_custos_fixos_pct);
+        }
 
         if (body.desconto_primeira_compra !== undefined) {
             updatePayload.desconto_primeira_compra = Number(body.desconto_primeira_compra);

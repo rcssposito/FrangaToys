@@ -146,12 +146,16 @@ export async function GET(
         const calculated = calculateFigurePrices(metaWithBundle, settings || {
             id: 1,
             custo_resina_kg: 190,
-            custo_h_impressao: 1,
-            custo_h_pintura: 70,
-            margem_pobre: 1.15,
-            margem_basica: 1.30,
+            custo_h_impressao: 2.5,
+            custo_h_pintura: 65,
+            margem_pobre: 1.35,
+            margem_basica: 1.45,
             margem_premium: 1.60,
             taxa_cartao: 1.15,
+            taxa_falha_pct: 12,
+            custo_pos_processamento: 12,
+            custo_embalagem: 10,
+            taxa_custos_fixos_pct: 10,
         });
 
         const isCampanha = Boolean(

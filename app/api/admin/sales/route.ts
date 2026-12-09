@@ -3,6 +3,7 @@ import { requireRoles } from '@/lib/server-auth';
 import { supabaseAdmin as supabase } from '@/lib/supabase';
 import { sendTelegramAlert } from '@/lib/telegram';
 import { isRodrigoPintor } from '@/lib/painters';
+import { calculateDirectProductionCost } from '@/lib/pricing';
 
 // LISTAR VENDAS (Histórico com Filtro Temporal)
 export async function GET(req: Request) {
@@ -250,14 +251,13 @@ export async function POST(req: Request) {
                 ? (Number(item.horas_pintura) || 0)
                 : (Number(meta.horas_pintura) || 0);
 
-            const custo_resina_raw = effectiveResinaKg * (settings.custo_resina_kg || 0);
             const custo_impressao_raw = effectiveHorasImpressao * (settings.custo_h_impressao || 0);
 
             const custo_unitario_real = (isPla && !item.custom_cost_configured)
                 ? Math.ceil(custo_impressao_raw)
                 : ((hasCustomCost && item.custo_producao_unitario !== undefined && item.custo_producao_unitario !== null)
                     ? Math.max(0, Number(Number(item.custo_producao_unitario).toFixed(2)) || 0)
-                    : Math.ceil(custo_resina_raw + custo_impressao_raw));
+                    : calculateDirectProductionCost(effectiveResinaKg, effectiveHorasImpressao, settings));
             const custo_total_real = Number((custo_unitario_real * item.quantidade).toFixed(2));
 
             // Deduções
@@ -506,10 +506,11 @@ export async function PATCH(req: Request) {
                 ? Number(currentSale.horas_pintura_snapshot)
                 : (Number(meta.horas_pintura) || 0));
 
-        const custo_resina_raw = effectiveResinaKg * (settings.custo_resina_kg || 0);
         const custo_impressao_raw = effectiveHorasImpressao * (settings.custo_h_impressao || 0);
 
-        const custo_unitario_real = Math.ceil(custo_resina_raw + custo_impressao_raw);
+        const custo_unitario_real = finalMaterial === 'PLA'
+            ? Math.ceil(custo_impressao_raw)
+            : calculateDirectProductionCost(effectiveResinaKg, effectiveHorasImpressao, settings);
         const custoProducaoManual = Boolean(body.custo_producao_manual);
         const custo_total_real = (custoProducaoManual && body.custo_producao_snapshot !== undefined && body.custo_producao_snapshot !== null)
             ? Math.max(0, Number(Number(body.custo_producao_snapshot).toFixed(2)) || 0)

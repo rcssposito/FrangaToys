@@ -11,6 +11,7 @@ import ThemeToggle from '@/components/common/ThemeToggle';
 import Tooltip from '@/components/ui/Tooltip';
 import BundleManagerTab from '@/components/Admin/BundleManagerTab';
 import { GooMetadataModal } from '@/components/Admin/GooMetadataModal';
+import { calculateFigurePrices, PricingParams } from '@/lib/pricing';
 
 interface Figure {
     id: number;
@@ -48,6 +49,7 @@ interface Figure {
 }
 
 interface PricingSettings {
+    id?: number;
     custo_h_impressao: number;
     custo_h_pintura: number;
     custo_resina_kg: number;
@@ -55,6 +57,10 @@ interface PricingSettings {
     margem_premium: number;
     margem_pobre?: number;
     taxa_cartao?: number;
+    taxa_falha_pct?: number;
+    custo_pos_processamento?: number;
+    custo_embalagem?: number;
+    taxa_custos_fixos_pct?: number;
 }
 
 const FigureCard = memo(({
@@ -1587,31 +1593,35 @@ function DataGridContent() {
     const calculatePrices = (f: Figure) => {
         if (!settings) return { basic: 0, premium: 0, basicCredito: 0, premiumCredito: 0 };
 
-        const h_imp = Number(f.horas_impressao);
-        const res_kg = Number(f.resina_kg);
-        const h_pint = Number(f.horas_pintura);
+        const pricingSettings: PricingParams = {
+            id: settings.id || 1,
+            custo_resina_kg: Number(settings.custo_resina_kg) || 0,
+            custo_h_impressao: Number(settings.custo_h_impressao) || 0,
+            custo_h_pintura: Number(settings.custo_h_pintura) || 0,
+            margem_pobre: Number(settings.margem_pobre) || 1.35,
+            margem_basica: Number(settings.margem_basica) || 1.45,
+            margem_premium: Number(settings.margem_premium) || 1.60,
+            taxa_cartao: Number(settings.taxa_cartao) || 1.15,
+            taxa_falha_pct: Number(settings.taxa_falha_pct) || 0,
+            custo_pos_processamento: Number(settings.custo_pos_processamento) || 0,
+            custo_embalagem: Number(settings.custo_embalagem) || 0,
+            taxa_custos_fixos_pct: Number(settings.taxa_custos_fixos_pct) || 0,
+        };
 
-        // Custo Sem Pintura: Apenas produção, sem tempo de pintura
-        const custoBaseEstilizado =
-            (h_imp * settings.custo_h_impressao) +
-            (res_kg * settings.custo_resina_kg);
-
-        const custoBase =
-            (h_imp * settings.custo_h_impressao) +
-            (res_kg * settings.custo_resina_kg) +
-            (h_pint * settings.custo_h_pintura);
-
-        // Round up to nearest multiple of 5
-        const roundTo5 = (val: number) => Math.ceil(val / 5) * 5;
-
-        const mEstilizado = settings.margem_pobre || 1.15;
-        const mColorido = settings.margem_basica || 1.30;
+        const p = calculateFigurePrices(
+            {
+                resina_kg: Number(f.resina_kg),
+                horas_impressao: Number(f.horas_impressao),
+                horas_pintura: Number(f.horas_pintura),
+            },
+            pricingSettings
+        );
 
         return {
-            basic: roundTo5(custoBaseEstilizado * mEstilizado),
-            premium: roundTo5(custoBase * mColorido),
-            basicCredito: roundTo5(custoBaseEstilizado * mEstilizado * (settings.taxa_cartao || 1.15)),
-            premiumCredito: roundTo5(custoBase * mColorido * (settings.taxa_cartao || 1.15))
+            basic: p.pix_estilizado,
+            premium: p.pix_colorido,
+            basicCredito: p.estilizado,
+            premiumCredito: p.colorido,
         };
     };
 

@@ -21,6 +21,7 @@ import {
     Cpu,
     Printer,
     Lock,
+    Wallet,
 } from 'lucide-react';
 import ThemeToggle from '@/components/common/ThemeToggle';
 
@@ -70,10 +71,16 @@ export default function AdminSidebar({ isCollapsed, onToggleCollapse }: AdminSid
             roles: ['admin', 'pricing', 'orcamento']
         },
         {
-            name: 'Vendas & Financeiro',
+            name: 'Vendas',
             href: '/admin/sales',
             icon: ShoppingCart,
             roles: ['admin', 'sales', 'finance']
+        },
+        {
+            name: 'Financeiro',
+            href: '/admin/financeiro',
+            icon: Wallet,
+            roles: ['admin', 'finance']
         },
         {
             name: 'Kanban',
@@ -186,7 +193,8 @@ export default function AdminSidebar({ isCollapsed, onToggleCollapse }: AdminSid
 
                         const isActive = pathname === item.href || 
                             (item.href === '/admin/studios' && (pathname.startsWith('/admin/patreon/repository') || pathname.startsWith('/admin/franga-studio'))) ||
-                            (item.href === '/admin/sales' && (pathname === '/admin/abandoned-carts' || pathname === '/admin/dre')) ||
+                            (item.href === '/admin/sales' && pathname === '/admin/abandoned-carts') ||
+                            (item.href === '/admin/financeiro' && (pathname === '/admin/dre' || pathname === '/admin/commissions')) ||
                             (item.href === '/admin/marketing' && (pathname === '/admin/coupons' || pathname === '/admin/customers'));
 
                         const alertTitle = showAlertBadge

@@ -8,6 +8,7 @@ import Link from 'next/link';
 import { usePermission } from '@/hooks/usePermission';
 import { generatePixPayload } from '@/lib/pix';
 import { isRodrigoPintor } from '@/lib/painters';
+import { calculateDirectProductionCost } from '@/lib/pricing';
 
 interface CatalogItem {
     id: number;
@@ -306,10 +307,12 @@ function NewSaleContent() {
             setCustomModalHorasImp(String(source.horas_impressao ?? 0));
             setCustomModalHorasPint(String(source.horas_pintura ?? 0));
             const effectiveResinaForCheck = sourceMaterial === 'PLA' ? 0 : (Number(source.resina_kg) || 0);
-            const calcFromParams = Math.ceil(
-                effectiveResinaForCheck * (settings?.custo_resina_kg || 200) +
-                (Number(source.horas_impressao) || 0) * (settings?.custo_h_impressao || 2)
-            );
+            const effectiveHorasForCheck = Number(source.horas_impressao) || 0;
+            const calcFromParams = sourceMaterial === 'PLA'
+                ? Math.ceil(effectiveHorasForCheck * (Number(settings?.custo_h_impressao) || 2.5))
+                : (settings
+                    ? calculateDirectProductionCost(effectiveResinaForCheck, effectiveHorasForCheck, settings)
+                    : Math.ceil(effectiveResinaForCheck * 190 + effectiveHorasForCheck * 2.5));
             if (alreadyConfigured && source.custo_producao !== calcFromParams) {
                 setCustomModalDirectCost(String(source.custo_producao || 0));
             } else {
@@ -327,10 +330,11 @@ function NewSaleContent() {
         const horasImp = Math.max(0, Number(String(customModalHorasImp).replace(',', '.')) || 0);
         const horasPint = Math.max(0, Number(String(customModalHorasPint).replace(',', '.')) || 0);
 
-        const autoCalcCost = Math.ceil(
-            resinaKg * (settings?.custo_resina_kg || 200) +
-            horasImp * (settings?.custo_h_impressao || 2)
-        );
+        const autoCalcCost = customModalMaterial === 'PLA'
+            ? Math.ceil(horasImp * (Number(settings?.custo_h_impressao) || 2.5))
+            : (settings
+                ? calculateDirectProductionCost(resinaKg, horasImp, settings)
+                : Math.ceil(resinaKg * 190 + horasImp * 2.5));
         const hasDirectCost = customModalDirectCost.trim() !== '';
         const unitProductionCost = hasDirectCost
             ? Math.max(0, Number(String(customModalDirectCost).replace(',', '.')) || 0)
@@ -473,10 +477,10 @@ function NewSaleContent() {
                 };
             }
             const restoredResina = origResina ?? 0;
-            const restoredCusto = origCusto ?? Math.ceil(
-                (restoredResina * (Number(settings?.custo_resina_kg) || 200)) +
-                ((Number(i.horas_impressao) || 0) * (Number(settings?.custo_h_impressao) || 1))
-            );
+            const restoredHorasImp = Number(i.horas_impressao) || 0;
+            const restoredCusto = origCusto ?? (settings
+                ? calculateDirectProductionCost(restoredResina, restoredHorasImp, settings)
+                : Math.ceil(restoredResina * 190 + restoredHorasImp * 2.5));
             return {
                 ...i,
                 material: 'Resina',
@@ -1751,10 +1755,11 @@ function NewSaleContent() {
                 const modalQty = Math.max(1, Number(customModalQty) || 1);
                 const modalUnitPrice = Math.max(0, Number(String(customModalUnitPrice).replace(',', '.')) || 0);
 
-                const autoUnitCost = Math.ceil(
-                    modalResina * (settings?.custo_resina_kg || 200) +
-                    modalHorasImp * (settings?.custo_h_impressao || 2)
-                );
+                const autoUnitCost = customModalMaterial === 'PLA'
+                    ? Math.ceil(modalHorasImp * (Number(settings?.custo_h_impressao) || 2.5))
+                    : (settings
+                        ? calculateDirectProductionCost(modalResina, modalHorasImp, settings)
+                        : Math.ceil(modalResina * 190 + modalHorasImp * 2.5));
                 const effectiveUnitCost = customModalDirectCost.trim() !== ''
                     ? Math.max(0, Number(String(customModalDirectCost).replace(',', '.')) || 0)
                     : autoUnitCost;

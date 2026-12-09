@@ -7,6 +7,10 @@ export interface PricingParams {
     margem_basica: number;   // Colorido
     margem_premium: number;  // 2D/Premium
     taxa_cartao?: number;    // Multiplicador do cartão (ex: 1.15)
+    taxa_falha_pct?: number;          // % diluído sobre resina + impressão para suportes/falhas
+    custo_pos_processamento?: number; // R$ por peça (IPA, lixas, luvas, cola, primer)
+    custo_embalagem?: number;         // R$ por peça (caixa + bolha/proteção)
+    taxa_custos_fixos_pct?: number;   // % rateio mensal (licenças estúdios + DAS-MEI) — usado só na precificação
 }
 
 export interface FigureMeta {
@@ -39,31 +43,62 @@ export interface PriceResult {
     desconto_bundle_pct?: number;
 }
 
+/**
+ * Calcula o custo direto unitário de produção (Resina + Impressão c/ taxa de falha + Pós-processamento + Embalagem).
+ * Não inclui o rateio de custos fixos mensais (Patreons/DAS-MEI) para evitar dupla contagem no DRE.
+ */
+export function calculateDirectProductionCost(
+    resinaKg: number,
+    horasImpressao: number,
+    settings: PricingParams
+): number {
+    const resina = Number(resinaKg) || 0;
+    const hImpressao = Number(horasImpressao) || 0;
+    if (resina <= 0 && hImpressao <= 0) return 0;
+
+    const falhaFactor = 1 + (Number(settings.taxa_falha_pct) || 0) / 100;
+    const impressaoComFalha =
+        ((resina * (Number(settings.custo_resina_kg) || 0)) +
+            (hImpressao * (Number(settings.custo_h_impressao) || 0))) *
+        falhaFactor;
+    const pos = Number(settings.custo_pos_processamento) || 0;
+    const emb = Number(settings.custo_embalagem) || 0;
+
+    return Math.ceil(impressaoComFalha + pos + emb);
+}
+
 export function calculateFigurePrices(meta: FigureMeta, settings: PricingParams): PriceResult {
-    const resina = meta.resina_kg || 0;
-    const hImpressao = meta.horas_impressao || 0;
-    const hPintura = meta.horas_pintura || 0;
-    const taxaCartao = settings.taxa_cartao || 1.15;
+    const resina = Number(meta.resina_kg) || 0;
+    const hImpressao = Number(meta.horas_impressao) || 0;
+    const hPintura = Number(meta.horas_pintura) || 0;
+    const taxaCartao = Number(settings.taxa_cartao) || 1.15;
 
-    // 1. Custo de Produção (Resina + Impressão)
-    const custoProducao = Math.ceil(
-        (resina * (settings.custo_resina_kg || 0)) +
-        (hImpressao * (settings.custo_h_impressao || 0))
-    );
+    const hasPrintBase = resina > 0 || hImpressao > 0;
+    const falhaFactor = 1 + (Number(settings.taxa_falha_pct) || 0) / 100;
+    const fixoFactor = 1 + (Number(settings.taxa_custos_fixos_pct) || 0) / 100;
 
-    // 2. Sem Pintura: Custo de Produção (Resina + Impressão) + Margem Pobre (no painting cost)
-    const custoBaseEstilizado = custoProducao;
-    
-    // 3. Colorido: Pintura Real + Margem Básica
-    const custoBaseTotal = (resina * (settings.custo_resina_kg || 0)) +
-                           (hImpressao * (settings.custo_h_impressao || 0)) +
-                           (hPintura * (settings.custo_h_pintura || 0));
+    // 1. Custo Direto de Produção (Resina + Impressão c/ falha + Pós-processamento + Embalagem)
+    const impressaoComFalha =
+        ((resina * (Number(settings.custo_resina_kg) || 0)) +
+            (hImpressao * (Number(settings.custo_h_impressao) || 0))) *
+        falhaFactor;
+    const extrasProducao = hasPrintBase
+        ? (Number(settings.custo_pos_processamento) || 0) + (Number(settings.custo_embalagem) || 0)
+        : 0;
+    const custoDiretoFloat = impressaoComFalha + extrasProducao;
+    const custoProducao = Math.ceil(custoDiretoFloat);
+
+    // 2. Base c/ rateio de custos fixos (só p/ precificação comercial)
+    const baseSemPintura = custoDiretoFloat * fixoFactor;
+    const baseColorido = (custoDiretoFloat + (hPintura * (Number(settings.custo_h_pintura) || 0))) * fixoFactor;
 
     const roundTo5 = (val: number) => Math.ceil(val / 5) * 5;
 
-    // Cálculo das margas líquidas (PIX)
-    let pixEstilizado = roundTo5(custoBaseEstilizado * (settings.margem_pobre || 1.15));
-    let pixColorido = roundTo5(custoBaseTotal * (settings.margem_basica || 1.30));
+    // Cálculo dos preços líquidos (PIX)
+    let pixEstilizado = hasPrintBase ? roundTo5(baseSemPintura * (Number(settings.margem_pobre) || 1.35)) : 0;
+    let pixColorido = (hasPrintBase || hPintura > 0)
+        ? roundTo5(baseColorido * (Number(settings.margem_basica) || 1.45))
+        : 0;
     let pixPremium = 0; // Removed/Zeroed out
 
     // Guarda os preços originais antes de qualquer desconto
@@ -206,10 +241,7 @@ export function calculateBundlePricing(
     });
 
     // Custo de produção total somado
-    const custoProducaoTotal = Math.ceil(
-        (resinaKgTotal * (settings.custo_resina_kg || 0)) +
-        (horasImpressaoTotal * (settings.custo_h_impressao || 0))
-    );
+    const custoProducaoTotal = calculateDirectProductionCost(resinaKgTotal, horasImpressaoTotal, settings);
 
     const safeDesconto = Math.max(0, Math.min(100, descontoPct || 0));
     const factor = 1 - (safeDesconto / 100);
