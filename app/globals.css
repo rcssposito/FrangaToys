@@ -161,8 +161,14 @@ body {
   aside,
   nav,
   header,
+  footer,
+  [data-sonner-toaster],
+  [data-sonner-toast],
+  section[aria-label*="Notifications"],
   .print\:hidden {
     display: none !important;
+    visibility: hidden !important;
+    opacity: 0 !important;
   }
 
   /* Container do documento ativo a ser impresso */
@@ -171,6 +177,7 @@ body {
     position: absolute !important;
     top: 0 !important;
     left: 0 !important;
+    z-index: 99999 !important;
     width: 100mm !important;
     height: 150mm !important;
     max-width: 100mm !important;

@@ -40,7 +40,7 @@ export default function RootLayout({
           <Footer />
           <MobileBottomNav />
           <CookieConsent />
-          <Toaster position="top-center" richColors />
+          <Toaster position="top-center" richColors className="print:hidden" />
         </Providers>
       </body>
     </html>

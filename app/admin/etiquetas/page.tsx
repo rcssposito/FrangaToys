@@ -326,7 +326,10 @@ function EtiquetasContent() {
 
     // Disparar Impressão Térmica ou Colorida do Documento Ativo
     const handlePrint = () => {
-        window.print();
+        toast.dismiss();
+        setTimeout(() => {
+            window.print();
+        }, 60);
     };
 
     return (
