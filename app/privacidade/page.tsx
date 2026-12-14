@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { ShieldCheck, Download, Trash2, ArrowLeft, Loader2, CheckCircle2 } from 'lucide-react';
+import { ShieldCheck, Download, Trash2, ArrowLeft, Loader2, CheckCircle2, FileText, Lock } from 'lucide-react';
 import Link from 'next/link';
 
 export default function PrivacidadePage() {
@@ -49,7 +49,7 @@ export default function PrivacidadePage() {
 
     return (
         <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col items-center py-12 px-6">
-            <div className="max-w-2xl w-full flex flex-col gap-8">
+            <div className="max-w-3xl w-full flex flex-col gap-8">
                 {/* Header */}
                 <div className="flex items-center justify-between border-b border-zinc-800 pb-4">
                     <Link href="/" className="flex items-center gap-2 text-zinc-400 hover:text-zinc-100 transition-colors text-sm font-medium">
@@ -62,9 +62,93 @@ export default function PrivacidadePage() {
 
                 {/* Title */}
                 <div className="flex flex-col gap-2 text-center md:text-left">
-                    <h1 className="text-3xl font-black tracking-tight text-white">Central de Privacidade</h1>
+                    <h1 className="text-3xl font-black tracking-tight text-white">Política de Privacidade &amp; LGPD</h1>
                     <p className="text-sm text-zinc-400">
-                        Gerencie seus dados pessoais coletados pela Franga Toys. Em conformidade com a Lei Geral de Proteção de Dados (Lei nº 13.709/2018).
+                        Saiba como a Franga Toys coleta, utiliza e protege seus dados pessoais, em conformidade com a Lei Geral de Proteção de Dados (Lei nº 13.709/2018) e diretrizes de segurança.
+                    </p>
+                </div>
+
+                {/* Política de Privacidade Completa */}
+                <section className="bg-zinc-900/40 border border-zinc-800 rounded-2xl p-6 md:p-8 shadow-xl space-y-6 text-sm text-zinc-300 leading-relaxed">
+                    <div className="flex items-center justify-between border-b border-zinc-800/80 pb-4 flex-wrap gap-2">
+                        <div className="flex items-center gap-2.5">
+                            <FileText className="w-5 h-5 text-amber-400 shrink-0" />
+                            <h2 className="text-lg font-bold text-white">Política de Privacidade — Franga Toys</h2>
+                        </div>
+                        <span className="text-xs text-zinc-500 font-mono">Atualizada em Dezembro de 2026</span>
+                    </div>
+
+                    <div className="space-y-4">
+                        <div>
+                            <h3 className="font-bold text-zinc-100 mb-1">1. Controlador dos Dados</h3>
+                            <p className="text-zinc-400">
+                                Este site é operado pela <strong className="text-zinc-200">Franga Toys</strong> (CNPJ <span className="font-mono">67.566.499/0001-70</span>), sediada em São Paulo/SP, Brasil (<span className="text-zinc-200">https://frangatoys.com.br</span>). Somos responsáveis pelo tratamento dos dados pessoais informados em nossa vitrine digital e canais oficiais de atendimento.
+                            </p>
+                        </div>
+
+                        <div>
+                            <h3 className="font-bold text-zinc-100 mb-1">2. Dados Pessoais Coletados</h3>
+                            <ul className="list-disc pl-5 space-y-1 text-zinc-400">
+                                <li><strong className="text-zinc-200">Dados cadastrais e de entrega:</strong> nome completo, telefone/WhatsApp, e-mail, CPF (para emissão de Nota Fiscal Eletrônica e prevenção a fraudes) e endereço completo fornecidos no checkout ou atendimento.</li>
+                                <li><strong className="text-zinc-200">Dados de pedido e pagamento:</strong> histórico de peças adquiridas, preferências de acabamento e identificadores de transação processados com segurança pelos intermediadores de pagamento (não armazenamos dados completos de cartão de crédito).</li>
+                                <li><strong className="text-zinc-200">Dados técnicos essenciais:</strong> cookies de sessão, preferências de interface e registros básicos de segurança/navegação necessários para o funcionamento da loja.</li>
+                            </ul>
+                        </div>
+
+                        <div>
+                            <h3 className="font-bold text-zinc-100 mb-1">3. Finalidade do Tratamento</h3>
+                            <p className="text-zinc-400">
+                                Utilizamos os dados coletados estritamente para: (i) produzir sob demanda, embalar e enviar os pedidos; (ii) emitir Nota Fiscal Eletrônica (NF-e); (iii) enviar atualizações de produção, códigos de rastreio e suporte via WhatsApp ou e-mail; e (iv) cumprir obrigações legais, fiscais e contábeis.
+                            </p>
+                        </div>
+
+                        <div>
+                            <h3 className="font-bold text-zinc-100 mb-1">4. Compartilhamento com Parceiros</h3>
+                            <p className="text-zinc-400">
+                                <strong className="text-zinc-200">Não vendemos nem comercializamos seus dados pessoais.</strong> O compartilhamento ocorre apenas com provedores indispensáveis à operação: gateways de pagamento (Mercado Pago), transportadoras/Correios para entrega, serviços de infraestrutura e banco de dados em nuvem, e integração com Patreon quando você vincula sua conta voluntariamente para acesso a benefícios.
+                            </p>
+                        </div>
+
+                        <div>
+                            <h3 className="font-bold text-zinc-100 mb-1 flex items-center gap-1.5">
+                                <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
+                                5. Uso de Dados de APIs do Google (Google API Services User Data Policy)
+                            </h3>
+                            <p className="text-zinc-400">
+                                Quando a plataforma ou rotinas administrativas utilizam autenticação Google OAuth e APIs do Google (como Google Drive), o acesso é estritamente limitado ao escopo mínimo autorizado (gerenciamento de arquivos autorizados e cópias de segurança criptografadas). O uso e a transferência de informações recebidas das APIs do Google pela Franga Toys obedecem integralmente à{' '}
+                                <a
+                                    href="https://developers.google.com/terms/api-services-user-data-policy"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-amber-400 hover:underline"
+                                >
+                                    Política de Dados do Usuário dos Serviços da API do Google
+                                </a>
+                                , incluindo os requisitos de <strong className="text-zinc-200">Uso Limitado (Limited Use)</strong>. Não utilizamos dados obtidos via APIs do Google para publicidade, revenda ou treinamento de modelos de inteligência artificial.
+                            </p>
+                        </div>
+
+                        <div>
+                            <h3 className="font-bold text-zinc-100 mb-1">6. Segurança e Retenção</h3>
+                            <p className="text-zinc-400">
+                                Adotamos criptografia em trânsito (HTTPS/TLS), controle restrito de acesso administrativo e backups criptografados (AES-256). Os dados são mantidos apenas pelo prazo necessário ao cumprimento das finalidades descritas e de obrigações fiscais/legais aplicáveis.
+                            </p>
+                        </div>
+
+                        <div>
+                            <h3 className="font-bold text-zinc-100 mb-1">7. Direitos do Titular (Art. 18 da LGPD) e Contato</h3>
+                            <p className="text-zinc-400">
+                                Você pode solicitar a qualquer momento a confirmação de tratamento, acesso/exportação dos dados, correção de informações ou eliminação de seu cadastro pessoal utilizando o formulário de autoatendimento abaixo ou pelo nosso WhatsApp oficial de atendimento.
+                            </p>
+                        </div>
+                    </div>
+                </section>
+
+                {/* Autoatendimento LGPD */}
+                <div className="flex flex-col gap-1">
+                    <h2 className="text-xl font-black tracking-tight text-white">Central de Autoatendimento LGPD</h2>
+                    <p className="text-xs text-zinc-400">
+                        Exporte suas informações cadastrais ou solicite a exclusão dos seus dados pessoais.
                     </p>
                 </div>
 
