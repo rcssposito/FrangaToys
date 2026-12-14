@@ -129,17 +129,24 @@ jobs:
             exit 0
           fi
           node -e "
-            const msg = [
-              '✅ *Backup Franga Toys concluído*',
-              '• Arquivo: ' + process.env.FILE_NAME,
-              '• Tamanho: ' + process.env.SIZE_MB + ' MB (AES-256)',
-              '• Retenção Drive: ' + process.env.KEPT_COUNT + ' mantidos / ' + process.env.DELETED_COUNT + ' removidos'
-            ].join('\n');
-            fetch('https://api.telegram.org/bot' + process.env.TELEGRAM_BOT_TOKEN + '/sendMessage', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ chat_id: process.env.TELEGRAM_CHAT_ID, text: msg, parse_mode: 'Markdown' })
-            }).then(r => { if (!r.ok) process.exit(1); });
+            (async () => {
+              const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+              const msg = [
+                '✅ <b>Backup Franga Toys concluído</b>',
+                '• Arquivo: <code>' + esc(process.env.FILE_NAME) + '</code>',
+                '• Tamanho: ' + esc(process.env.SIZE_MB) + ' MB (AES-256)',
+                '• Retenção Drive: ' + esc(process.env.KEPT_COUNT) + ' mantidos / ' + esc(process.env.DELETED_COUNT) + ' removidos'
+              ].join('\n');
+              const r = await fetch('https://api.telegram.org/bot' + process.env.TELEGRAM_BOT_TOKEN + '/sendMessage', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ chat_id: process.env.TELEGRAM_CHAT_ID, text: msg, parse_mode: 'HTML' })
+              });
+              if (!r.ok) {
+                console.error('Telegram API error:', r.status, await r.text());
+                process.exit(1);
+              }
+            })();
           "
 
       - name: Notify Telegram (Failure)
@@ -154,10 +161,17 @@ jobs:
             exit 0
           fi
           node -e "
-            const msg = '❌ *Falha no backup quinzenal do Supabase (Franga Toys)*\nVeja os logs: ' + process.env.RUN_URL;
-            fetch('https://api.telegram.org/bot' + process.env.TELEGRAM_BOT_TOKEN + '/sendMessage', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ chat_id: process.env.TELEGRAM_CHAT_ID, text: msg, parse_mode: 'Markdown' })
-            }).then(r => { if (!r.ok) process.exit(1); });
+            (async () => {
+              const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+              const msg = '❌ <b>Falha no backup quinzenal do Supabase (Franga Toys)</b>\nVeja os logs: ' + esc(process.env.RUN_URL);
+              const r = await fetch('https://api.telegram.org/bot' + process.env.TELEGRAM_BOT_TOKEN + '/sendMessage', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ chat_id: process.env.TELEGRAM_CHAT_ID, text: msg, parse_mode: 'HTML' })
+              });
+              if (!r.ok) {
+                console.error('Telegram API error:', r.status, await r.text());
+                process.exit(1);
+              }
+            })();
           "
