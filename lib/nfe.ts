@@ -453,6 +453,11 @@ export async function emitirNFeUniNFe(checkoutId: string): Promise<{ success: bo
   </infNFe>
 </NFe>`;
 
+    // Snapshot arquivos pré-existentes em Retorno para nunca confundir retorno antigo com esta transmissão
+    const preExistingRetorno = new Set<string>(
+      fs.existsSync(retornoDir) ? fs.readdirSync(retornoDir) : []
+    );
+
     // Write XML
     const envioFile = path.join(envioDir, `${finalKey}-nfe.xml`);
     fs.writeFileSync(envioFile, xml.trim(), 'utf-8');
@@ -461,13 +466,16 @@ export async function emitirNFeUniNFe(checkoutId: string): Promise<{ success: bo
     // Poll for response files
     // UniNFe grava o resultado como [LOTE]-pro-rec.xml na pasta Retorno (fluxo assíncrono em 2 passos)
     // Passo 1: [CHAVE]-num-lot.xml (número do lote gerado)
-    // Passo 2: [LOTE]-pro-rec.xml (resposta final da SEFAZ com cStat)
+    // Passo 2: [LOTE]-pro-rec.xml (resposta final da SEFAZ com cStat e chNFe)
     const errorFile = path.join(retornoDir, `${finalKey}-nfe.err`);
+    const numLotFile = path.join(retornoDir, `${finalKey}-num-lot.xml`);
 
     let success = false;
     let errorMessage = '';
+    let lotNumber: string | null = null;
+    let authorizedKey = finalKey;
 
-    const maxSeconds = 15;
+    const maxSeconds = 45;
     const delayMs = 500;
     const maxAttempts = (maxSeconds * 1000) / delayMs;
 
@@ -485,19 +493,81 @@ export async function emitirNFeUniNFe(checkoutId: string): Promise<{ success: bo
         break;
       }
 
-      // Procura por qualquer arquivo de retorno XML na pasta Retorno (ignora apenas o num-lot.xml intermediário)
-      const retornoFiles = fs.readdirSync(retornoDir).filter(f => f.endsWith('.xml') && !f.endsWith('-num-lot.xml'));
-      if (retornoFiles.length > 0) {
-        const retornoFile = path.join(retornoDir, retornoFiles[0]);
+      // Passo 1: capturar número do lote desta chave para correlacionar retornos/erros de lote
+      if (!lotNumber && fs.existsSync(numLotFile)) {
+        try {
+          const lotXml = fs.readFileSync(numLotFile, 'utf-8');
+          const lotMatch = lotXml.match(/<NumeroLoteGerado>\s*(\d+)\s*<\/NumeroLoteGerado>/i);
+          if (lotMatch) {
+            lotNumber = lotMatch[1].trim();
+          }
+          fs.unlinkSync(numLotFile);
+        } catch {
+          // Pode ainda estar sendo escrito pelo UniNFe; tenta na próxima iteração
+        }
+      }
+
+      // Verificar erros específicos do lote gerado (.err como 000000000000025-pro-rec.err)
+      if (lotNumber) {
+        const paddedLot = lotNumber.padStart(15, '0');
+        const lotErrCandidates = Array.from(new Set([
+          `${lotNumber}-pro-rec.err`,
+          `${paddedLot}-pro-rec.err`,
+          `${lotNumber}-env-lot.err`,
+          `${paddedLot}-env-lot.err`,
+        ]));
+        const foundLotErr = lotErrCandidates
+          .map(name => path.join(retornoDir, name))
+          .find(p => fs.existsSync(p));
+
+        if (foundLotErr) {
+          try {
+            const errContent = fs.readFileSync(foundLotErr, 'utf-8');
+            errorMessage = errContent || 'Erro retornado pelo WebService da SEFAZ via UniNFe.';
+            fs.unlinkSync(foundLotErr);
+          } catch {
+            errorMessage = 'Erro ao ler arquivo de falha de lote do UniNFe.';
+          }
+          break;
+        }
+      }
+
+      // Passo 2: procurar XML de retorno pertencente a ESTA chave/lote
+      const retornoFiles = fs
+        .readdirSync(retornoDir)
+        .filter(f => f.endsWith('.xml') && !f.endsWith('-num-lot.xml'));
+
+      let resolved = false;
+      for (const fname of retornoFiles) {
+        const retornoFile = path.join(retornoDir, fname);
         try {
           const retXml = fs.readFileSync(retornoFile, 'utf-8');
-          fs.unlinkSync(retornoFile);
+          const chMatch = retXml.match(/<chNFe>(\d{44})<\/chNFe>/);
+          const retChave = chMatch ? chMatch[1] : null;
 
-          // Limpar também o num-lot.xml
-          const numLotFiles = fs.readdirSync(retornoDir).filter(f => f.endsWith('-num-lot.xml'));
-          numLotFiles.forEach(f => { try { fs.unlinkSync(path.join(retornoDir, f)); } catch {} });
+          // Se o retorno traz uma chave diferente, pertence a outra transmissão — nunca consumir
+          if (retChave && retChave !== finalKey) {
+            continue;
+          }
 
-          // 1. Tentar extrair cStat e xMotivo do protocolo da nota (protNFe/infProt)
+          const paddedLot = lotNumber ? lotNumber.padStart(15, '0') : null;
+          const matchesKey = retChave === finalKey;
+          const matchesLot = Boolean(
+            lotNumber &&
+            (fname.startsWith(`${lotNumber}-`) || (paddedLot && fname.startsWith(`${paddedLot}-`)))
+          );
+          const isNewBatchFile = !preExistingRetorno.has(fname) && !retChave;
+
+          if (!matchesKey && !matchesLot && !isNewBatchFile) {
+            continue;
+          }
+
+          try { fs.unlinkSync(retornoFile); } catch {}
+          if (fs.existsSync(numLotFile)) {
+            try { fs.unlinkSync(numLotFile); } catch {}
+          }
+
+          // Extrair cStat e xMotivo do protocolo da nota (protNFe/infProt) ou da raiz do lote
           let cStat = '';
           let xMotivo = '';
 
@@ -506,34 +576,37 @@ export async function emitirNFeUniNFe(checkoutId: string): Promise<{ success: bo
             cStat = protMatch[1];
             xMotivo = protMatch[2];
           } else {
-            // 2. Fallback: Se for erro geral de lote, pega o cStat e xMotivo da raiz (retEnviNFe/retConsReciNFe)
             const topStatMatch = retXml.match(/<cStat>(\d+)<\/cStat>/);
             const topMotivoMatch = retXml.match(/<xMotivo>([^<]+)<\/xMotivo>/);
             cStat = topStatMatch ? topStatMatch[1] : '';
             xMotivo = topMotivoMatch ? topMotivoMatch[2] : '';
           }
 
-          console.log(`[UniNFe] SEFAZ resposta - cStat: ${cStat}, xMotivo: ${xMotivo}`);
+          console.log(`[UniNFe] SEFAZ resposta - chave: ${retChave || finalKey}, cStat: ${cStat}, xMotivo: ${xMotivo}`);
 
           if (cStat === '100' || cStat === '150') {
+            authorizedKey = retChave || finalKey;
             success = true;
-            break;
           } else {
             errorMessage = `Rejeição SEFAZ (${cStat || 'Erro'}): ${xMotivo || 'Rejeição no processamento da SEFAZ'}`;
-            break;
           }
+          resolved = true;
+          break;
         } catch (fileErr: any) {
           errorMessage = `Erro ao processar arquivo de retorno: ${fileErr.message}`;
+          resolved = true;
           break;
         }
       }
+
+      if (resolved) break;
     }
 
     if (success) {
       const firstSale = sales[0];
       await supabase
         .from('vendas')
-        .update({ chave_nfe: finalKey })
+        .update({ chave_nfe: authorizedKey })
         .eq('id', firstSale.id);
 
       await supabase
@@ -541,7 +614,7 @@ export async function emitirNFeUniNFe(checkoutId: string): Promise<{ success: bo
         .upsert([{
           checkout_id: checkoutId,
           numero_nfe: numeroNfe,
-          chave_nfe: finalKey,
+          chave_nfe: authorizedKey,
           status: 'autorizada',
           valor_total: totalGeral,
           cliente_nome: realClient?.nome || sales[0].cliente_nome
@@ -553,7 +626,7 @@ export async function emitirNFeUniNFe(checkoutId: string): Promise<{ success: bo
           `✅ *Nota Fiscal Autorizada com Sucesso!*\n` +
           `👤 *Cliente:* ${payload.nome_destinatario}\n` +
           `💰 *Valor:* R$ ${totalGeral.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}\n` +
-          `🔑 *Chave:* \`${finalKey}\``
+          `🔑 *Chave:* \`${authorizedKey}\``
         );
       } catch (tgErr) {
         console.error('Error sending Telegram alert:', tgErr);
@@ -564,17 +637,17 @@ export async function emitirNFeUniNFe(checkoutId: string): Promise<{ success: bo
         const { enviarEmailNFe } = await import('./nfe-email');
         await enviarEmailNFe({
           checkoutId,
-          chaveNfe: finalKey,
+          chaveNfe: authorizedKey,
           numeroNfe
         });
       } catch (emailErr) {
         console.error('[UniNFe] Erro ao enviar e-mail com NF-e:', emailErr);
       }
 
-      return { success: true, message: 'Nota fiscal autorizada com sucesso pela SEFAZ.', chave: finalKey };
+      return { success: true, message: 'Nota fiscal autorizada com sucesso pela SEFAZ.', chave: authorizedKey };
     } else {
       if (!errorMessage) {
-        errorMessage = 'Tempo limite de transmissão excedido. O UniNFe demorou mais de 15 segundos para responder. Verifique se o aplicativo está aberto e o certificado está configurado.';
+        errorMessage = 'Tempo limite de transmissão excedido. O UniNFe demorou mais de 45 segundos para responder. Verifique se o aplicativo está aberto e o certificado está configurado.';
       }
 
       if (didCreateRascunho) {

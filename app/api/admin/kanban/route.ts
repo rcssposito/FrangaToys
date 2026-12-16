@@ -52,6 +52,50 @@ export async function GET() {
             return acc;
         }, {});
 
+        // Fetch NF-e records for active checkouts & propagate across sibling sales of the same checkout_id
+        const checkoutIds = Array.from(
+            new Set(
+                (kanbanData || [])
+                    .map((s) => (typeof s.checkout_id === 'string' ? s.checkout_id.trim() : ''))
+                    .filter(Boolean)
+            )
+        );
+
+        const nfeByCheckout: Record<string, { numero_nfe?: number | null; chave_nfe?: string | null }> = {};
+        if (checkoutIds.length > 0) {
+            const { data: nfeRegs } = await supabase
+                .from('registros_nfe')
+                .select('checkout_id, numero_nfe, chave_nfe, status')
+                .in('checkout_id', checkoutIds);
+
+            for (const reg of nfeRegs || []) {
+                if (!reg.checkout_id || reg.status === 'cancelada') continue;
+                const regChave = reg.chave_nfe ? String(reg.chave_nfe).trim() : '';
+                if (!regChave && !reg.numero_nfe) continue;
+                nfeByCheckout[reg.checkout_id] = {
+                    numero_nfe: reg.numero_nfe ?? null,
+                    chave_nfe: regChave || null,
+                };
+            }
+        }
+
+        const siblingChaveByCheckout: Record<string, string> = {};
+        for (const s of kanbanData || []) {
+            const cid = typeof s.checkout_id === 'string' ? s.checkout_id.trim() : '';
+            const chave = s.chave_nfe ? String(s.chave_nfe).trim() : '';
+            if (cid && chave && !siblingChaveByCheckout[cid]) {
+                siblingChaveByCheckout[cid] = chave;
+            }
+        }
+
+        const extractNumeroFromChave = (chave?: string | null): number | null => {
+            if (!chave) return null;
+            const clean = String(chave).replace(/\D/g, '');
+            if (clean.length !== 44) return null;
+            const parsed = parseInt(clean.slice(25, 34), 10);
+            return Number.isNaN(parsed) ? null : parsed;
+        };
+
         const formatted = kanbanData.map(s => {
             const figure = Array.isArray(s.figuras) ? s.figuras[0] : s.figuras;
             const meta = Array.isArray(figure?.figuras_meta) ? figure?.figuras_meta[0] : figure?.figuras_meta;
@@ -63,8 +107,19 @@ export async function GET() {
             const clienteObj = Array.isArray(s.clientes) ? s.clientes[0] : s.clientes;
             const clienteEmail = (clienteObj as any)?.email || null;
 
+            const cid = typeof s.checkout_id === 'string' ? s.checkout_id.trim() : '';
+            const regNfe = cid ? nfeByCheckout[cid] : null;
+            const rawChave =
+                (s.chave_nfe && String(s.chave_nfe).trim()) ||
+                (regNfe?.chave_nfe && String(regNfe.chave_nfe).trim()) ||
+                (cid ? siblingChaveByCheckout[cid] : null) ||
+                null;
+            const numeroNfe = regNfe?.numero_nfe ?? extractNumeroFromChave(rawChave);
+
             return {
                 ...s,
+                chave_nfe: rawChave,
+                numero_nfe: numeroNfe,
                 cliente_email: clienteEmail,
                 checklist: Array.isArray(s.checklist) ? s.checklist : [],
                 wip_fotos: Array.isArray(s.wip_fotos) ? s.wip_fotos : [],

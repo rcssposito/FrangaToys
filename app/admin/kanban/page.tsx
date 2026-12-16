@@ -66,6 +66,7 @@ interface Sale {
     checklist?: ChecklistItem[];
     wip_fotos?: WipPhoto[];
     chave_nfe?: string | null;
+    numero_nfe?: number | null;
 }
 
 const COLUMNS = [
@@ -159,7 +160,7 @@ export default function KanbanPage() {
 
     // Search and Quick Filter states
     const [searchQuery, setSearchQuery] = useState('');
-    const [selectedFilter, setSelectedFilter] = useState<'all' | 'my_paintings' | 'available_paintings' | 'urgent' | 'retirada' | 'correios'>('all');
+    const [selectedFilter, setSelectedFilter] = useState<'all' | 'my_paintings' | 'available_paintings' | 'urgent' | 'retirada' | 'correios' | 'com_nfe' | 'sem_nfe'>('all');
     const [selectedSort, setSelectedSort] = useState<'fifo' | 'urgent' | 'valor'>('fifo');
     const [selectedPersonFilter, setSelectedPersonFilter] = useState<string>('all');
 
@@ -1094,6 +1095,14 @@ export default function KanbanPage() {
                 return task.metodo_entrega === 'envio';
             }
 
+            if (selectedFilter === 'com_nfe') {
+                return Boolean(task.chave_nfe);
+            }
+
+            if (selectedFilter === 'sem_nfe') {
+                return !task.chave_nfe;
+            }
+
             return true;
         });
 
@@ -1294,6 +1303,30 @@ export default function KanbanPage() {
                         >
                             Correios
                         </button>
+
+                        <button
+                            type="button"
+                            onClick={() => setSelectedFilter('com_nfe')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all shrink-0 cursor-pointer ${
+                                selectedFilter === 'com_nfe'
+                                    ? 'bg-emerald-500 text-zinc-950 font-black shadow-sm shadow-emerald-500/20'
+                                    : 'bg-zinc-900/80 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 border border-zinc-800'
+                            }`}
+                        >
+                            Com NF-e
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={() => setSelectedFilter('sem_nfe')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all shrink-0 cursor-pointer ${
+                                selectedFilter === 'sem_nfe'
+                                    ? 'bg-orange-500 text-zinc-950 font-black shadow-sm shadow-orange-500/20'
+                                    : 'bg-zinc-900/80 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 border border-zinc-800'
+                            }`}
+                        >
+                            Sem NF-e
+                        </button>
                     </div>
 
                     {/* Ordenação */}
@@ -1453,6 +1486,20 @@ export default function KanbanPage() {
                                                             <span className="text-[8px] font-black uppercase tracking-wider bg-teal-500/20 text-teal-300 px-1.5 py-0.5 rounded-md border border-teal-500/40 backdrop-blur-sm shadow-sm">
                                                                 PLA
                                                             </span>
+                                                        )}
+                                                        {task.chave_nfe && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={(e) => {
+                                                                    e.stopPropagation();
+                                                                    handleOpenNfeModal(task);
+                                                                }}
+                                                                title={`NF-e${task.numero_nfe ? ` #${task.numero_nfe}` : ''} emitida (${task.chave_nfe}) — clique para detalhes`}
+                                                                className="text-[8px] font-black uppercase tracking-wider bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 px-1.5 py-0.5 rounded-md border border-emerald-500/40 backdrop-blur-sm shadow-[0_0_8px_rgba(16,185,129,0.18)] flex items-center gap-1 transition-colors cursor-pointer"
+                                                            >
+                                                                <Receipt size={9} className="shrink-0" />
+                                                                {task.numero_nfe ? `NF-e #${task.numero_nfe}` : 'NF-e'}
+                                                            </button>
                                                         )}
                                                     </div>
 
@@ -1759,8 +1806,13 @@ export default function KanbanPage() {
                                                         </button>
                                                         <button
                                                             onClick={() => handleOpenNfeModal(task)}
-                                                            title="Emitir Nota Fiscal (NF-e)"
-                                                            className="w-9 h-9 text-zinc-400 hover:text-purple-400 bg-zinc-900/60 hover:bg-purple-500/10 border border-zinc-800/80 hover:border-purple-500/30 rounded-lg transition-all duration-200 active:scale-90 flex items-center justify-center hover:shadow-[0_0_10px_rgba(168,85,247,0.2)]"
+                                                            title={task.chave_nfe ? `NF-e${task.numero_nfe ? ` #${task.numero_nfe}` : ''} emitida — ver ou reenviar` : 'Emitir Nota Fiscal (NF-e)'}
+                                                            className={clsx(
+                                                                "w-9 h-9 rounded-lg transition-all duration-200 active:scale-90 flex items-center justify-center border",
+                                                                task.chave_nfe
+                                                                    ? "text-emerald-400 bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/35 hover:border-emerald-400/50 shadow-[0_0_10px_rgba(16,185,129,0.18)]"
+                                                                    : "text-zinc-400 hover:text-purple-400 bg-zinc-900/60 hover:bg-purple-500/10 border-zinc-800/80 hover:border-purple-500/30 hover:shadow-[0_0_10px_rgba(168,85,247,0.2)]"
+                                                            )}
                                                         >
                                                             <Receipt size={13} />
                                                         </button>
