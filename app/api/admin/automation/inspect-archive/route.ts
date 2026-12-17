@@ -11,7 +11,7 @@ const UNRAR_PATH = 'C:\\Program Files\\WinRAR\\UnRAR.exe';
 interface InnerImage {
     innerPath: string;
     fileName: string;
-    type: 'render_color' | 'render_grey' | 'technical' | 'test_print' | 'other';
+    type: 'render_color' | 'render_grey' | 'dimension' | 'technical' | 'test_print' | 'other';
     score: number;
     isSuggestedCover?: boolean;
     isSuggestedHover?: boolean;
@@ -151,33 +151,53 @@ export async function GET(req: NextRequest) {
             });
         }
 
-        // Classificação heurística
+        // Classificação heurística (evita falso positivo de "Pre-Supported" / "3 - Com suporte")
         const classifiedImages: InnerImage[] = rawEntries.map(item => {
-            const lower = item.innerPath.toLowerCase();
+            const cleanedInner = item.innerPath
+                .toLowerCase()
+                .replace(/pre[-_ ]?supported|presupported|unsupported|com suporte/g, ' ');
+            const cleanFile = item.fileName
+                .toLowerCase()
+                .replace(/pre[-_ ]?supported|presupported|unsupported/g, ' ');
+            const innerSubPath = cleanedInner.includes('||')
+                ? cleanedInner.split('||').slice(1).join(' ')
+                : cleanedInner;
             const fileName = item.fileName;
             let score = 50;
             let type: InnerImage['type'] = 'other';
 
-            if (lower.includes('test_print') || lower.includes('print')) {
+            if (/test[-_ ]?print|\bprint(ed)?\b/.test(cleanedInner)) {
                 type = 'test_print';
-                score = 10;
-            } else if (lower.includes('exploded') || lower.includes('dimension') || lower.includes('parts') || lower.includes('assembly') || lower.includes('chitubox') || lower.includes('support')) {
+                score = 15;
+            } else if (
+                /\b(dimension|dimensions|size|measure|height|parts|cut|exploded|keyed|spec|specs|info|chart|scale)\b/.test(cleanFile) ||
+                /\b(dimension|dimensions|size|measure|height|parts|cut|exploded|keyed|spec|specs|info|chart)\b/.test(innerSubPath)
+            ) {
+                type = 'dimension';
+                score = 20;
+            } else if (/\b(assembly|chitubox|support|wireframe)\b/.test(cleanFile) ||
+                       /\b(assembly|chitubox|wireframe)\b/.test(cleanedInner)) {
                 type = 'technical';
                 score = 5;
-            } else if (lower.includes('grey') || lower.includes('clay') || lower.includes('gray')) {
+            } else if (/\b(grey|clay|gray|sculpt)\b/.test(cleanedInner)) {
                 type = 'render_grey';
-                score = 30;
-            } else if (lower.includes('color') || lower.includes('render') || lower.includes('final') || lower.includes('promo') || lower.includes('cover') || lower.includes('beauty')) {
+                score = 35;
+            } else if (/\b(color|render|final|promo|cover|beauty|photo)\b/.test(cleanedInner)) {
                 type = 'render_color';
-                score = 90;
+                score = 92;
             } else {
                 type = 'render_color';
-                score = 70;
+                score = 72;
             }
 
             // Bônus se contiver "1" ou "01" ou "main" ou "cover"
-            if (lower.includes('cover') || lower.includes('(1)') || lower.includes('01.') || lower.includes('_01') || lower.includes('main')) {
+            if (cleanFile.includes('cover') || cleanFile.includes('(1)') || cleanFile.includes('01.') || cleanFile.includes('_01') || cleanFile.includes('main')) {
                 score += 15;
+            }
+
+            // Penaliza levemente NSFW para não pré-selecionar automaticamente como capa principal
+            if (/\bnsfw\b|nude|topless/.test(cleanedInner)) {
+                score -= 18;
             }
 
             return {
@@ -199,6 +219,7 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({
             success: true,
             archivePath,
+            folderPath: figureDir,
             totalImages: classifiedImages.length,
             images: classifiedImages
         });

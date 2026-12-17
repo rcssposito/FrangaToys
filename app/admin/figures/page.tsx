@@ -3,7 +3,7 @@
 
 import { useState, useEffect, useCallback, useRef, memo, Suspense } from 'react';
 import { toast } from 'sonner';
-import { Save, Loader2, ArrowLeft, Search, Trash2, X, ExternalLink, Image as ImageIcon, ImageOff, Minus, Plus, ChevronDown, ChevronUp, AlertTriangle, AlertCircle, CheckCircle2, Upload, ZoomIn, ZoomOut, RotateCcw, Maximize2, Boxes, Package, Box, Zap, Tag, Layers } from 'lucide-react';
+import { Save, Loader2, ArrowLeft, Search, Trash2, X, ExternalLink, Image as ImageIcon, ImageOff, Minus, Plus, ChevronDown, ChevronUp, AlertTriangle, AlertCircle, CheckCircle2, Upload, ZoomIn, ZoomOut, RotateCcw, Maximize2, Boxes, Package, Box, Zap, Tag, Layers, Ruler, Eye, EyeOff, Palette, Building2, ArrowUpDown } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { usePermission } from '@/hooks/usePermission';
@@ -1123,7 +1123,11 @@ function DataGridContent() {
     const [nextCursor, setNextCursor] = useState<number | undefined>(undefined);
     const [savingId, setSavingId] = useState<number | null>(null);
     const [deletingId, setDeletingId] = useState<number | null>(null);
-    const [selectedCategoryId, setSelectedCategoryId] = useState<number | string | null>(null);
+    const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
+    const [visibilityFilter, setVisibilityFilter] = useState<'all' | 'visible' | 'hidden'>('all');
+    const [auditFilters, setAuditFilters] = useState<string[]>([]);
+    const [sortBy, setSortBy] = useState<'nome_asc' | 'recentes' | 'mais_vendidas' | 'encalhadas'>('nome_asc');
+    const [totalCount, setTotalCount] = useState<number | null>(null);
     const [mainTab, setMainTab] = useState<'figures' | 'bundles'>('figures');
 
     const { hasRole } = usePermission();
@@ -1163,12 +1167,10 @@ function DataGridContent() {
         fetchStudiosList();
     }, []);
 
+    const auditFiltersKey = auditFilters.join(',');
+
     // Fetch figures based on filters
-    const fetchFigures = useCallback(async (
-        catId: number | string | null = selectedCategoryId,
-        searchTerm: string = search,
-        pageZero: boolean = true
-    ) => {
+    const fetchFigures = useCallback(async (pageZero: boolean = true) => {
         try {
             if (pageZero) {
                 setLoading(true);
@@ -1177,18 +1179,17 @@ function DataGridContent() {
             }
 
             const params = new URLSearchParams();
-            if (catId === 'sem_preco') {
-                params.append('sem_preco', 'true');
-            } else if (catId === 'sem_foto') {
-                params.append('sem_foto', 'true');
-            } else if (catId === 'campanha') {
-                params.append('campanha', 'true');
-            } else if (catId === 'tem_extras') {
-                params.append('tem_extras', 'true');
-            } else if (catId === 'pronta_entrega') {
-                params.append('pronta_entrega', 'true');
-            } else if (catId !== null && catId !== undefined && catId !== '') {
-                params.append('categoria_id', catId.toString());
+            if (selectedCategoryId !== null && selectedCategoryId !== undefined) {
+                params.append('categoria_id', selectedCategoryId.toString());
+            }
+            if (visibilityFilter !== 'all') {
+                params.append('visibility', visibilityFilter);
+            }
+            if (auditFiltersKey) {
+                params.append('audit', auditFiltersKey);
+            }
+            if (sortBy && sortBy !== 'nome_asc') {
+                params.append('sort', sortBy);
             }
 
             // Filtro de Estúdio (vindo da URL)
@@ -1196,7 +1197,7 @@ function DataGridContent() {
                 params.append('studio_id', studioParam);
             }
 
-            if (searchTerm) params.append('search', searchTerm);
+            if (search.trim()) params.append('search', search.trim());
             if (!pageZero && nextCursor) {
                 params.append('page', nextCursor.toString());
             }
@@ -1229,6 +1230,7 @@ function DataGridContent() {
                 return next;
             });
             setNextCursor(data.nextCursor);
+            setTotalCount(typeof data.totalCount === 'number' ? data.totalCount : null);
 
         } catch (error) {
             toast.error('Erro ao carregar figuras');
@@ -1236,15 +1238,15 @@ function DataGridContent() {
             setLoading(false);
             setLoadingMore(false);
         }
-    }, [selectedCategoryId, search, nextCursor, studioParam]); // Added studioParam as dependency
+    }, [selectedCategoryId, visibilityFilter, auditFiltersKey, sortBy, search, nextCursor, studioParam]);
 
     // Initial Load & Filter Changes with debounce
     useEffect(() => {
         const timer = setTimeout(() => {
-            fetchFigures(selectedCategoryId, search, true);
+            fetchFigures(true);
         }, 300); // 300ms debounce
         return () => clearTimeout(timer);
-    }, [selectedCategoryId, search, studioParam]); // run when studioParam changes too
+    }, [selectedCategoryId, visibilityFilter, auditFiltersKey, sortBy, search, studioParam]);
 
     // Close modals on Escape
     useEffect(() => {
@@ -1323,10 +1325,18 @@ function DataGridContent() {
                     escala: m.escala ?? 100
                 };
                 setFigures(prev => {
-                    if (selectedCategoryId === 'sem_preco' && Number(m.resina_kg) > 0) {
+                    if (
+                        auditFilters.includes('sem_preco') &&
+                        Number(m.resina_kg) > 0 &&
+                        Number(m.horas_impressao) > 0 &&
+                        Number(m.horas_pintura) > 0
+                    ) {
                         return prev.filter(f => f.id !== figure.id);
                     }
-                    if (selectedCategoryId === 'tem_extras' && !figure.tem_extras) {
+                    if (auditFilters.includes('sem_medidas') && Number(m.altura_cm) > 0) {
+                        return prev.filter(f => f.id !== figure.id);
+                    }
+                    if (auditFilters.includes('tem_extras') && !figure.tem_extras) {
                         return prev.filter(f => f.id !== figure.id);
                     }
                     return prev.map(f => f.id === figure.id ? { 
@@ -1485,16 +1495,27 @@ function DataGridContent() {
                     return f;
                 });
 
-                if (selectedCategoryId === 'sem_preco') {
+                if (auditFilters.includes('sem_preco')) {
                     updated = updated.filter(f => {
                         const idx = figuresToSave.findIndex(saveFig => saveFig.id === f.id);
                         if (idx !== -1 && results[idx] && results[idx].updatedMeta) {
                             const m = results[idx].updatedMeta;
-                            return Number(m.resina_kg) === 0 || !m.resina_kg;
+                            return !(Number(m.resina_kg) > 0 && Number(m.horas_impressao) > 0 && Number(m.horas_pintura) > 0);
                         }
-                        return Number(f.resina_kg) === 0 || !f.resina_kg;
+                        return !(Number(f.resina_kg) > 0 && Number(f.horas_impressao) > 0 && Number(f.horas_pintura) > 0);
                     });
-                } else if (selectedCategoryId === 'tem_extras') {
+                }
+                if (auditFilters.includes('sem_medidas')) {
+                    updated = updated.filter(f => {
+                        const idx = figuresToSave.findIndex(saveFig => saveFig.id === f.id);
+                        if (idx !== -1 && results[idx] && results[idx].updatedMeta) {
+                            const m = results[idx].updatedMeta;
+                            return !(Number(m.altura_cm) > 0);
+                        }
+                        return !(Number(f.altura_cm) > 0);
+                    });
+                }
+                if (auditFilters.includes('tem_extras')) {
                     updated = updated.filter(f => f.tem_extras);
                 }
                 return updated;
@@ -1638,12 +1659,41 @@ function DataGridContent() {
     ];
 
     const STATUS_FILTERS: { id: string; label: string; icon: typeof Zap }[] = [
-        { id: 'pronta_entrega', label: 'Pronta Entrega', icon: Zap },
         { id: 'sem_preco', label: 'Falta Peso/Horas', icon: AlertCircle },
-        { id: 'sem_foto', label: 'Sem Foto', icon: ImageOff },
+        { id: 'sem_medidas', label: 'Falta Medidas', icon: Ruler },
+        { id: 'pronta_entrega', label: 'Pronta Entrega', icon: Zap },
         { id: 'campanha', label: 'Em Oferta', icon: Tag },
+        { id: 'pintura_real', label: 'Pintura Real', icon: Palette },
         { id: 'tem_extras', label: 'Com Extra', icon: Layers },
+        { id: 'sem_foto', label: 'Sem Foto', icon: ImageOff },
+        { id: 'sem_estudio', label: 'Sem Estúdio', icon: Building2 },
     ];
+
+    const toggleAuditFilter = (id: string) => {
+        setAuditFilters(prev =>
+            prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
+        );
+    };
+
+    const clearAllFilters = () => {
+        setSelectedCategoryId(null);
+        setVisibilityFilter('all');
+        setAuditFilters([]);
+        setSortBy('nome_asc');
+        setSearch('');
+        if (studioParam) {
+            router.push('/admin/figures');
+        }
+    };
+
+    const selectedStudioName = studiosList.find(s => String(s.id) === String(studioParam))?.nome;
+    const hasActiveFilters =
+        selectedCategoryId !== null ||
+        visibilityFilter !== 'all' ||
+        auditFilters.length > 0 ||
+        Boolean(studioParam) ||
+        Boolean(search.trim()) ||
+        sortBy !== 'nome_asc';
 
     // Check for duplicate keys in figures (Accessing state)
     const duplicateIds = figures.map(f => f.id).filter((item, index, arr) => arr.indexOf(item) !== index);
@@ -1722,7 +1772,7 @@ function DataGridContent() {
                                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" size={14} />
                                 <input
                                     type="text"
-                                    placeholder="Buscar por nome, série ou SKU..."
+                                    placeholder="Buscar por nome, série, #ID ou sinônimo..."
                                     value={search}
                                     onChange={e => setSearch(e.target.value)}
                                     className="w-full h-9 bg-zinc-900/90 border border-zinc-800 hover:border-zinc-700 rounded-lg pl-8 pr-7 outline-none focus:border-zinc-600 transition-colors text-zinc-100 placeholder:text-zinc-500 text-xs"
@@ -1744,65 +1794,151 @@ function DataGridContent() {
                     <BundleManagerTab />
                 ) : (
                     <>
-                        {/* Structured Filter Bar: Categorias vs Auditoria Operacional */}
-                        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 bg-zinc-900/40 border border-zinc-800/80 rounded-xl p-2 mb-5">
-                            {/* Grupo 1: Categorias */}
-                            <div className="flex items-center gap-1 overflow-x-auto scrollbar-none">
-                                <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 px-2 shrink-0">
-                                    Categoria
-                                </span>
-                                {GENRE_FILTERS.map(cat => {
-                                    const isActive = selectedCategoryId === cat.id;
-                                    return (
+                        {/* Structured Filter Bar: Categorias, Vitrine, Ordenação e Auditoria Multi-Filtro */}
+                        <div className="flex flex-col gap-2.5 bg-zinc-900/40 border border-zinc-800/80 rounded-xl p-2.5 mb-5">
+                            {/* Linha 1: Categorias + Visibilidade + Ordenação */}
+                            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+                                <div className="flex items-center gap-1 overflow-x-auto scrollbar-none">
+                                    <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 px-2 shrink-0">
+                                        Categoria
+                                    </span>
+                                    {GENRE_FILTERS.map(cat => {
+                                        const isActive = selectedCategoryId === cat.id;
+                                        return (
+                                            <button
+                                                key={String(cat.id)}
+                                                onClick={() => setSelectedCategoryId(cat.id)}
+                                                className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                                                    isActive
+                                                        ? 'bg-zinc-800 text-zinc-100 border border-zinc-700'
+                                                        : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/60 border border-transparent'
+                                                }`}
+                                            >
+                                                {cat.label}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                    <div className="hidden xl:block h-4 w-px bg-zinc-800" />
+
+                                    {/* Visibilidade */}
+                                    <div className="inline-flex items-center bg-zinc-950 border border-zinc-800 rounded-lg p-0.5">
                                         <button
-                                            key={String(cat.id)}
-                                            onClick={() => setSelectedCategoryId(cat.id)}
-                                            className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                                                isActive
-                                                    ? 'bg-zinc-800 text-zinc-100 border border-zinc-700'
-                                                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/60 border border-transparent'
+                                            type="button"
+                                            onClick={() => setVisibilityFilter('all')}
+                                            className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                                                visibilityFilter === 'all'
+                                                    ? 'bg-zinc-800 text-zinc-100'
+                                                    : 'text-zinc-400 hover:text-zinc-200'
                                             }`}
                                         >
-                                            {cat.label}
+                                            Todas
                                         </button>
-                                    );
-                                })}
+                                        <button
+                                            type="button"
+                                            onClick={() => setVisibilityFilter('visible')}
+                                            className={`px-2.5 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+                                                visibilityFilter === 'visible'
+                                                    ? 'bg-emerald-500/15 text-emerald-400'
+                                                    : 'text-zinc-400 hover:text-zinc-200'
+                                            }`}
+                                        >
+                                            <Eye size={11} />
+                                            Visíveis
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setVisibilityFilter('hidden')}
+                                            className={`px-2.5 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+                                                visibilityFilter === 'hidden'
+                                                    ? 'bg-amber-500/15 text-amber-400'
+                                                    : 'text-zinc-400 hover:text-zinc-200'
+                                            }`}
+                                        >
+                                            <EyeOff size={11} />
+                                            Ocultas
+                                        </button>
+                                    </div>
+
+                                    <div className="hidden sm:block h-4 w-px bg-zinc-800" />
+
+                                    {/* Ordenação */}
+                                    <div className="relative flex items-center">
+                                        <ArrowUpDown size={12} className="absolute left-2.5 text-zinc-500 pointer-events-none" />
+                                        <select
+                                            value={sortBy}
+                                            onChange={e => setSortBy(e.target.value as 'nome_asc' | 'recentes' | 'mais_vendidas' | 'encalhadas')}
+                                            className="h-7 bg-zinc-950 border border-zinc-800 hover:border-zinc-700 text-[11px] font-medium text-zinc-200 rounded-lg pl-7 pr-6 outline-none focus:border-zinc-600 cursor-pointer appearance-none transition-colors"
+                                        >
+                                            <option value="nome_asc">Nome (A–Z)</option>
+                                            <option value="recentes">Mais recentes (ID)</option>
+                                            <option value="mais_vendidas">Mais vendidas</option>
+                                            <option value="encalhadas">Encalhadas</option>
+                                        </select>
+                                        <ChevronDown size={11} className="absolute right-2 text-zinc-500 pointer-events-none" />
+                                    </div>
+                                </div>
                             </div>
 
-                            <div className="hidden xl:block h-4 w-px bg-zinc-800 shrink-0" />
+                            {/* Linha 2: Auditoria Multi-Filtro + Estúdio + Contador + Limpar */}
+                            <div className="border-t border-zinc-800/60 pt-2 flex flex-col lg:flex-row lg:items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+                                    <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 px-2 shrink-0">
+                                        Auditoria
+                                    </span>
+                                    {STATUS_FILTERS.map(filter => {
+                                        const Icon = filter.icon;
+                                        const isActive = auditFilters.includes(filter.id);
+                                        return (
+                                            <button
+                                                key={filter.id}
+                                                type="button"
+                                                onClick={() => toggleAuditFilter(filter.id)}
+                                                className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors flex items-center gap-1.5 cursor-pointer ${
+                                                    isActive
+                                                        ? 'bg-orange-500/15 text-orange-400 border border-orange-500/30'
+                                                        : 'bg-zinc-950/60 text-zinc-400 hover:text-zinc-200 border border-zinc-800/80 hover:border-zinc-700'
+                                                }`}
+                                            >
+                                                <Icon size={12} className={isActive ? 'text-orange-400' : 'text-zinc-500'} />
+                                                {filter.label}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
 
-                            {/* Grupo 2: Filtros Operacionais / Status */}
-                            <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none">
-                                <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 px-2 shrink-0">
-                                    Auditoria
-                                </span>
-                                {studioParam && (
-                                    <button
-                                        onClick={() => router.push('/admin/figures')}
-                                        className="px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors bg-orange-500/10 text-orange-400 border border-orange-500/30 flex items-center gap-1.5 cursor-pointer hover:bg-orange-500/15"
-                                    >
-                                        <span>Estúdio #{studioParam}</span>
-                                        <X size={12} />
-                                    </button>
-                                )}
-                                {STATUS_FILTERS.map(filter => {
-                                    const Icon = filter.icon;
-                                    const isActive = selectedCategoryId === filter.id;
-                                    return (
+                                <div className="flex items-center gap-2 shrink-0 justify-end">
+                                    {studioParam && (
                                         <button
-                                            key={filter.id}
-                                            onClick={() => setSelectedCategoryId(isActive ? null : filter.id)}
-                                            className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors flex items-center gap-1.5 cursor-pointer ${
-                                                isActive
-                                                    ? 'bg-orange-500/15 text-orange-400 border border-orange-500/30'
-                                                    : 'bg-zinc-950/60 text-zinc-400 hover:text-zinc-200 border border-zinc-800/80 hover:border-zinc-700'
-                                            }`}
+                                            type="button"
+                                            onClick={() => router.push('/admin/figures')}
+                                            className="px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors bg-orange-500/10 text-orange-400 border border-orange-500/30 flex items-center gap-1.5 cursor-pointer hover:bg-orange-500/15"
                                         >
-                                            <Icon size={12} className={isActive ? 'text-orange-400' : 'text-zinc-500'} />
-                                            {filter.label}
+                                            <span>{selectedStudioName || `Estúdio #${studioParam}`}</span>
+                                            <X size={12} />
                                         </button>
-                                    );
-                                })}
+                                    )}
+
+                                    {totalCount !== null && (
+                                        <span className="text-[11px] font-mono text-zinc-400 px-2 py-1 rounded-md bg-zinc-950/70 border border-zinc-800/80 whitespace-nowrap">
+                                            {figures.length < totalCount ? `${figures.length} de ${totalCount}` : totalCount}{' '}
+                                            {totalCount === 1 ? 'figura' : 'figuras'}
+                                        </span>
+                                    )}
+
+                                    {hasActiveFilters && (
+                                        <button
+                                            type="button"
+                                            onClick={clearAllFilters}
+                                            className="px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-700 flex items-center gap-1 cursor-pointer"
+                                        >
+                                            <RotateCcw size={11} />
+                                            <span>Limpar filtros</span>
+                                        </button>
+                                    )}
+                                </div>
                             </div>
                         </div>
 
@@ -1840,7 +1976,7 @@ function DataGridContent() {
                     {nextCursor !== undefined && (
                         <div className="flex justify-center p-6 w-full mt-6">
                             <button
-                                onClick={() => fetchFigures(selectedCategoryId, search, false)}
+                                onClick={() => fetchFigures(false)}
                                 disabled={loadingMore}
                                 className="px-6 py-2 bg-[var(--card-bg)] border border-[var(--card-border)] text-[var(--foreground)] rounded-full text-sm font-medium hover:bg-[var(--input-bg)] hover:text-orange-500 transition-all flex items-center justify-center gap-2 shadow-sm disabled:opacity-50"
                             >

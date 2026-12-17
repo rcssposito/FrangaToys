@@ -6,15 +6,16 @@ import path from 'path';
 import crypto from 'crypto';
 import { requireRoles } from '@/lib/server-auth';
 import { supabaseAdmin } from '@/lib/supabase';
+import { findExistingR2Key, extractStorageKey } from '@/lib/storage';
 
 export const dynamic = 'force-dynamic';
 
 const execAsync = promisify(exec);
 
 const GEMINI_MODELS = [
-    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Principal)' },
-    { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash' },
+    { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash (Principal)' },
     { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash' },
+    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
     { id: 'gemini-3-flash-preview', label: 'Gemini 3.0 Flash' },
     { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite' },
     { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite' },
@@ -563,19 +564,226 @@ async function testAiModelsLive() {
     return results;
 }
 
+async function getStorefrontHealthReport() {
+    const allFigures: any[] = [];
+    let from = 0;
+    const step = 1000;
+    while (true) {
+        const { data, error } = await supabaseAdmin
+            .from('figuras')
+            .select(`
+                id,
+                nome,
+                slug,
+                imagem_url,
+                imagem_secundaria,
+                fotos_extras,
+                disponivel,
+                is_bundle,
+                studio_id,
+                series ( nome ),
+                studios ( nome ),
+                figuras_meta ( altura_cm, resina_kg, horas_impressao, horas_pintura )
+            `)
+            .gt('id', 0)
+            .order('id', { ascending: false })
+            .range(from, from + step - 1);
+        if (error) throw error;
+        if (!data || data.length === 0) break;
+        allFigures.push(...data);
+        if (data.length < step) break;
+        from += step;
+    }
+
+    const synSlugs = new Set<string>();
+    let synFrom = 0;
+    while (true) {
+        const { data, error } = await supabaseAdmin
+            .from('figuras_sinonimos')
+            .select('figura_slug')
+            .range(synFrom, synFrom + 999);
+        if (error) throw error;
+        if (!data || data.length === 0) break;
+        for (const s of data) {
+            if (s.figura_slug) synSlugs.add(String(s.figura_slug));
+        }
+        if (data.length < 1000) break;
+        synFrom += 1000;
+    }
+
+    let visibleCount = 0;
+    let hiddenCount = 0;
+    let withHoverCount = 0;
+    let withGalleryCount = 0;
+
+    const missingMeta: Array<{
+        id: number;
+        nome: string;
+        serie: string;
+        studio: string;
+        disponivel: boolean;
+        missingFields: string[];
+    }> = [];
+
+    const missingSynonyms: Array<{
+        id: number;
+        nome: string;
+        slug: string;
+        disponivel: boolean;
+    }> = [];
+
+    const missingStudio: Array<{
+        id: number;
+        nome: string;
+        serie: string;
+        disponivel: boolean;
+    }> = [];
+
+    const rawSuspiciousUrls: Array<{
+        id: number;
+        nome: string;
+        disponivel: boolean;
+        url: string;
+        reason: string;
+        isR2: boolean;
+    }> = [];
+
+    for (const f of allFigures) {
+        const isDisp = Boolean(f.disponivel);
+        if (isDisp) visibleCount += 1;
+        else hiddenCount += 1;
+
+        if (f.imagem_secundaria) withHoverCount += 1;
+        if (Array.isArray(f.fotos_extras) && f.fotos_extras.length > 0) withGalleryCount += 1;
+
+        const serieObj = Array.isArray(f.series) ? f.series[0] : f.series;
+        const studioObj = Array.isArray(f.studios) ? f.studios[0] : f.studios;
+        const meta = Array.isArray(f.figuras_meta) ? f.figuras_meta[0] : f.figuras_meta;
+
+        const serieName = String(serieObj?.nome || '').trim();
+        const studioName = String(studioObj?.nome || '').trim();
+
+        // 1. Checar metadados de preço/dimensões (bundles derivam preço dos componentes)
+        if (!f.is_bundle) {
+            const missingFields: string[] = [];
+            if (!meta || !(Number(meta.altura_cm) > 0)) missingFields.push('Altura');
+            if (!meta || !(Number(meta.resina_kg) > 0)) missingFields.push('Resina');
+            if (!meta || !(Number(meta.horas_impressao) > 0)) missingFields.push('Impressão');
+            if (!meta || !(Number(meta.horas_pintura) > 0)) missingFields.push('Pintura');
+
+            if (missingFields.length > 0) {
+                missingMeta.push({
+                    id: Number(f.id),
+                    nome: String(f.nome || ''),
+                    serie: serieName,
+                    studio: studioName,
+                    disponivel: isDisp,
+                    missingFields,
+                });
+            }
+        }
+
+        // 2. Checar sinônimos
+        if (!f.slug || !synSlugs.has(String(f.slug))) {
+            missingSynonyms.push({
+                id: Number(f.id),
+                nome: String(f.nome || ''),
+                slug: String(f.slug || ''),
+                disponivel: isDisp,
+            });
+        }
+
+        // 3. Checar estúdio
+        if (f.studio_id === null || f.studio_id === undefined) {
+            missingStudio.push({
+                id: Number(f.id),
+                nome: String(f.nome || ''),
+                serie: serieName,
+                disponivel: isDisp,
+            });
+        }
+
+        // 4. Checar URLs suspeitas
+        const url = String(f.imagem_url || '').trim();
+        const noQuery = url.split('?')[0];
+        const isR2 = url.includes('r2.dev') || url.includes('cloudflarestorage') || url.includes('cdn.frangatoys');
+        const isIk = url.includes('imagekit.io');
+
+        if (!url) {
+            rawSuspiciousUrls.push({ id: Number(f.id), nome: f.nome, disponivel: isDisp, url, reason: 'URL vazia', isR2: false });
+        } else if (isIk) {
+            rawSuspiciousUrls.push({ id: Number(f.id), nome: f.nome, disponivel: isDisp, url, reason: 'Ainda usa ImageKit', isR2: false });
+        } else if (noQuery.includes(' ') || noQuery.includes('%20')) {
+            rawSuspiciousUrls.push({ id: Number(f.id), nome: f.nome, disponivel: isDisp, url, reason: 'Contém espaços', isR2 });
+        } else if (!/\.(webp|png|jpg|jpeg)$/i.test(noQuery)) {
+            rawSuspiciousUrls.push({ id: Number(f.id), nome: f.nome, disponivel: isDisp, url, reason: 'Sem extensão', isR2 });
+        }
+    }
+
+    // Testa existência real no R2 para até 30 URLs suspeitas
+    const r2Candidates = rawSuspiciousUrls.slice(0, 30);
+    const suspiciousUrls = await Promise.all(
+        r2Candidates.map(async (item) => {
+            if (!item.url) {
+                return { ...item, r2Exists: false };
+            }
+            if (!item.isR2) {
+                return { ...item, r2Exists: null as boolean | null };
+            }
+            try {
+                const key = extractStorageKey(item.url);
+                const found = await findExistingR2Key(key);
+                return { ...item, r2Exists: Boolean(found) };
+            } catch {
+                return { ...item, r2Exists: false };
+            }
+        })
+    );
+
+    const visibleMissingMeta = missingMeta.filter((m) => m.disponivel).length;
+    const brokenR2Urls = suspiciousUrls.filter((u) => u.r2Exists === false).length;
+
+    return {
+        stats: {
+            totalCatalog: allFigures.length,
+            visibleCount,
+            hiddenCount,
+            withHoverCount,
+            withGalleryCount,
+        },
+        counts: {
+            missingMeta: missingMeta.length,
+            visibleMissingMeta,
+            missingSynonyms: missingSynonyms.length,
+            missingStudio: missingStudio.length,
+            suspiciousUrls: rawSuspiciousUrls.length,
+            brokenR2Urls,
+        },
+        missingMeta,
+        missingSynonyms,
+        missingStudio,
+        suspiciousUrls,
+    };
+}
+
 export async function GET(req: NextRequest) {
     try {
         const sessionOrResponse = await requireRoles(['admin']);
         if (sessionOrResponse instanceof NextResponse) return sessionOrResponse;
 
         const { searchParams } = new URL(req.url);
-        const section = searchParams.get('section') || 'all'; // 'all', 'ai', 'cve', 'env', 'secrets'
+        const section = searchParams.get('section') || 'all'; // 'all', 'ai', 'cve', 'env', 'secrets', 'storefront'
 
         let envChecks: any[] = [];
         let aiModels: any[] = [];
         let auditReport: any = null;
         let outdatedPackages: any[] = [];
         let secretsRotation: any = null;
+        let storefrontHealth: any = null;
+
+        if (section === 'all' || section === 'storefront') {
+            storefrontHealth = await getStorefrontHealthReport();
+        }
 
         if (section === 'all' || section === 'env') {
             envChecks = await checkEnvironmentTools();
@@ -674,6 +882,7 @@ export async function GET(req: NextRequest) {
             aiModels,
             auditReport,
             outdatedPackages,
+            storefrontHealth,
         });
     } catch (error: any) {
         console.error('Erro no Health Check:', error);

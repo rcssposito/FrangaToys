@@ -42,10 +42,6 @@ export async function POST(req: NextRequest) {
         command = 'python';
         args = ['upload.py'];
         cwd = scriptsDir;
-    } else if (scriptType === 'importar') {
-        command = 'python';
-        args = ['importar.py'];
-        cwd = scriptsDir;
     } else if (scriptType === 'atualizar') {
         command = 'python';
         args = ['atualizar.py'];

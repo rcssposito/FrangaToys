@@ -11,6 +11,25 @@ interface ExecuteItem {
     newName: string;
     targetFolder?: string;
     moveToCategory?: boolean;
+    studio?: string;
+    serie?: string;
+    categoria?: string;
+}
+
+function writeFolderMetadata(destFolder: string, item: ExecuteItem) {
+    if (!item.studio && !item.serie && !item.categoria) return;
+    try {
+        const metaPath = path.join(destFolder, '.franga-meta.json');
+        const payload = {
+            studio: (item.studio || '').trim(),
+            serie: (item.serie || '').trim(),
+            categoria: (item.categoria || '').trim(),
+            updatedAt: new Date().toISOString(),
+        };
+        fs.writeFileSync(metaPath, JSON.stringify(payload, null, 2), 'utf8');
+    } catch (err) {
+        console.warn('Aviso ao gravar .franga-meta.json:', err);
+    }
 }
 
 export async function POST(req: NextRequest) {
@@ -80,6 +99,8 @@ export async function POST(req: NextRequest) {
                         fs.renameSync(sourcePath, destFolder);
                     }
 
+                    writeFolderMetadata(destFolder, item);
+
                     logs.push({
                         original: item.originalName,
                         final: destFolder,
@@ -120,6 +141,7 @@ export async function POST(req: NextRequest) {
 
             try {
                 fs.renameSync(sourcePath, targetPath);
+                writeFolderMetadata(destFolder, item);
                 logs.push({
                     original: item.originalName,
                     final: targetPath,

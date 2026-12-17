@@ -18,9 +18,9 @@ const CATEGORY_FOLDER_MAP: Record<string, string> = {
 };
 
 const GEMINI_MODELS_TO_TRY = [
-    'gemini-2.5-flash',
     'gemini-3.6-flash',
     'gemini-3.5-flash',
+    'gemini-2.5-flash',
     'gemini-3-flash-preview',
     'gemini-3.1-flash-lite',
     'gemini-3.5-flash-lite',
@@ -60,6 +60,7 @@ async function generateAnalysisWithFallback(prompt: string, geminiKey?: string, 
                     {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
+                        signal: AbortSignal.timeout(12000),
                         body: JSON.stringify({
                             contents: [{ parts: [{ text: prompt }] }],
                             generationConfig: { responseMimeType: 'application/json' }
@@ -94,6 +95,7 @@ async function generateAnalysisWithFallback(prompt: string, geminiKey?: string, 
                         'Authorization': `Bearer ${groqKey}`,
                         'Content-Type': 'application/json',
                     },
+                    signal: AbortSignal.timeout(12000),
                     body: JSON.stringify({
                         model: groqModel,
                         messages: [{ role: 'user', content: prompt }],
@@ -138,11 +140,22 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: 'Nenhuma chave GEMINI_API_KEY ou GROQ_API_KEY configurada no ambiente.' }, { status: 500 });
         }
 
-        // 1. Busca todas as séries oficiais e categorias canônicas cadastradas no banco
-        const [{ data: seriesList }, { data: categoriesList }] = await Promise.all([
+        // 1. Busca todas as séries oficiais, categorias canônicas e estúdios cadastrados no banco
+        const [{ data: seriesList }, { data: categoriesList }, { data: studiosRows }] = await Promise.all([
             supabase.from('series').select('id, nome, categoria_id').order('nome'),
-            supabase.from('categorias').select('id, nome')
+            supabase.from('categorias').select('id, nome'),
+            supabase.from('studios').select('id, nome').neq('id', 0).order('nome')
         ]);
+
+        const studiosNames: string[] = Array.from(
+            new Set((studiosRows || []).map((s: any) => String(s.nome || '').trim()).filter(Boolean))
+        );
+        const normalizeKey = (val: string) =>
+            val.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+        const canonicalStudioMap = new Map<string, string>();
+        for (const st of studiosNames) {
+            canonicalStudioMap.set(normalizeKey(st), st);
+        }
 
         const catIdToName: Record<number, string> = {};
         (categoriesList || []).forEach((c: any) => { catIdToName[c.id] = c.nome; });
@@ -246,7 +259,8 @@ REGRAS OBRIGATÓRIAS DE PADRONIZAÇÃO (NÃO VIOLE):
    - Se o arquivo contiver explicitamente v2, v3, etc., identifique no campo "versaoNoArquivo". Se não contiver, deixe null.
 
 5. ESTÚDIO:
-   - Identifique o estúdio modelador se presente (ex: "kaidan3d" -> "Kaidan 3D", "NYMPHA3D" -> "Nympha3D", etc.). Se não houver, "Não detectado".
+   - ESTÚDIOS OFICIAIS NO BANCO: ${studiosNames.join(', ')}
+   - Identifique o estúdio modelador se presente no nome do arquivo/pasta usando OBRIGATORIAMENTE o nome exato da lista oficial acima quando corresponder (ex: "kaidan3d" -> "Kaidan 3D", "NYMPHA3D" -> "NYMPHA 3D", "bulkamancer" -> "Bulkamancer", "nomnom" -> "Nomnom Figures"). Se não houver indicação no nome, retorne "".
 
 Retorne APENAS um array JSON válido:
 [
@@ -355,13 +369,26 @@ ${JSON.stringify(files)}`;
                 const folderCategory = CATEGORY_FOLDER_MAP[categoriaValida] || '04 - Random';
                 const proposedName = `${itemSerie} - ${itemPersonagem} v${finalVersion}${ext}`;
 
+                const rawStudio = (item.studio || '').trim();
+                const isUnknownStudio = !rawStudio || /^n[aã]o detectado$/i.test(rawStudio) || rawStudio === '-';
+                let canonicalStudio = '';
+                if (!isUnknownStudio) {
+                    const normSt = normalizeKey(rawStudio);
+                    canonicalStudio = canonicalStudioMap.get(normSt) || rawStudio;
+                    if (!canonicalStudioMap.has(normSt)) {
+                        const fuzzy = studiosNames.find(s => normalizeKey(s).includes(normSt) || normSt.includes(normalizeKey(s)));
+                        if (fuzzy) canonicalStudio = fuzzy;
+                    }
+                }
+
                 return {
                     originalFile: item.arquivo,
                     categoria: categoriaValida,
                     targetFolder: folderCategory,
                     serie: itemSerie,
                     personagem: itemPersonagem,
-                    studio: item.studio,
+                    studio: canonicalStudio,
+                    confidence: item.confianca || 0.95,
                     confianca: Math.round((item.confianca || 0.95) * 100),
                     versaoCalculada: finalVersion,
                     versoesExistentes: existingVersions.sort((a, b) => a - b),
@@ -375,6 +402,7 @@ ${JSON.stringify(files)}`;
             success: true,
             modelUsed,
             totalAnalyzed: finalResults.length,
+            studiosList: studiosNames,
             results: finalResults
         });
     } catch (error: any) {

@@ -35,12 +35,15 @@ import {
     Loader2,
     Activity,
     Pause,
-    RotateCcw
+    RotateCcw,
+    ChevronDown,
+    ChevronUp
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { toast } from 'sonner';
 import ArchivePreviewModal from '@/components/Admin/ArchivePreviewModal';
 import HealthCheckPanel from '@/components/Admin/HealthCheckPanel';
+import QuickPricingSection from '@/components/Admin/QuickPricingSection';
 
 const BaseArtGenerator = dynamic(
     () => import('@/components/Admin/BaseArtGenerator/BaseArtGenerator'),
@@ -69,8 +72,28 @@ interface AnalyzedItem {
     originalFile: string;
     proposedName: string;
     targetFolder: string;
-    confidence: number;
-    rationale: string;
+    confidence?: number;
+    confianca?: number;
+    studio?: string;
+    serie?: string;
+    categoria?: string;
+    rationale?: string;
+    selected: boolean;
+}
+
+interface PendingPublishItem {
+    figureName: string;
+    category: string;
+    serie: string;
+    studio: string;
+    folderPath: string;
+    coverFile: string;
+    hoverFile: string | null;
+    extraFiles?: string[];
+    hasMetaFile: boolean;
+    altura_cm?: number | null;
+    largura_cm?: number | null;
+    profundidade_cm?: number | null;
     selected: boolean;
 }
 
@@ -113,6 +136,15 @@ function AutomationPageContent() {
     const [selectedCategoryFilter, setSelectedCategoryFilter] = useState('all');
     const [showOnlyPending, setShowOnlyPending] = useState(true);
 
+    // Publicação Direta & Espelho Google Sheets
+    const [officialStudios, setOfficialStudios] = useState<string[]>([]);
+    const [pendingPublish, setPendingPublish] = useState<PendingPublishItem[]>([]);
+    const [loadingPendingPublish, setLoadingPendingPublish] = useState(false);
+    const [isPublishingNew, setIsPublishingNew] = useState(false);
+    const [isMirroringSheets, setIsMirroringSheets] = useState(false);
+    const [showLegacyScripts, setShowLegacyScripts] = useState(false);
+    const [pricingRefreshSignal, setPricingRefreshSignal] = useState(0);
+
     const fetchOrganizedArchives = async () => {
         setLoadingOrganized(true);
         try {
@@ -126,6 +158,26 @@ function AutomationPageContent() {
         }
     };
 
+    const fetchPendingPublish = async () => {
+        setLoadingPendingPublish(true);
+        try {
+            const res = await fetch(`/api/admin/automation/publish-new?folderPath=${encodeURIComponent(baseFolder)}`);
+            const data = await res.json();
+            if (res.ok) {
+                if (Array.isArray(data.studios)) setOfficialStudios(data.studios);
+                const list: PendingPublishItem[] = (data.pending || []).map((p: any) => ({
+                    ...p,
+                    selected: true,
+                }));
+                setPendingPublish(list);
+            }
+        } catch (e) {
+            console.error('Erro ao buscar pacotes prontos para publicar:', e);
+        } finally {
+            setLoadingPendingPublish(false);
+        }
+    };
+
     // Terminal de logs
     const [logs, setLogs] = useState<string[]>([]);
     const [runningScript, setRunningScript] = useState<string | null>(null);
@@ -134,6 +186,7 @@ function AutomationPageContent() {
 
     useEffect(() => {
         fetchOrganizedArchives();
+        fetchPendingPublish();
     }, []);
 
     useEffect(() => {
@@ -223,6 +276,10 @@ function AutomationPageContent() {
                 selected: true
             }));
 
+            if (Array.isArray(data.studiosList)) {
+                setOfficialStudios(data.studiosList);
+            }
+
             setAnalyzedItems(items);
             addLog(`Análise concluída para ${items.length} itens (Modelo: ${data.modelUsed || 'Gemini'}).`);
             toast.success('Propostas geradas!');
@@ -255,7 +312,10 @@ function AutomationPageContent() {
                         originalName: i.originalFile,
                         newName: i.proposedName,
                         targetFolder: i.targetFolder,
-                        moveToCategory
+                        moveToCategory,
+                        studio: i.studio || '',
+                        serie: i.serie || '',
+                        categoria: i.categoria || ''
                     }))
                 })
             });
@@ -274,6 +334,7 @@ function AutomationPageContent() {
             toast.success(`${data.successCount} arquivos organizados com sucesso.`);
             await handleScan();
             await fetchOrganizedArchives();
+            await fetchPendingPublish();
         } catch (err: any) {
             addLog(`Erro: ${err.message}`);
             toast.error(err.message || 'Falha ao executar');
@@ -348,9 +409,105 @@ function AutomationPageContent() {
         setAnalyzedItems(prev => prev.map((item, i) => i === idx ? { ...item, targetFolder: newFolder } : item));
     };
 
+    const updateAnalyzedStudio = (idx: number, newStudio: string) => {
+        setAnalyzedItems(prev => prev.map((item, i) => i === idx ? { ...item, studio: newStudio } : item));
+    };
+
+    const togglePublishSelect = (idx: number) => {
+        setPendingPublish(prev => prev.map((item, i) => i === idx ? { ...item, selected: !item.selected } : item));
+    };
+
+    const toggleAllPublishSelect = (checked: boolean) => {
+        setPendingPublish(prev => prev.map(item => ({ ...item, selected: checked })));
+    };
+
+    const updatePublishStudio = (idx: number, studio: string) => {
+        setPendingPublish(prev => prev.map((item, i) => i === idx ? { ...item, studio } : item));
+    };
+
+    const handlePublishSelected = async () => {
+        const selected = pendingPublish.filter(i => i.selected);
+        if (selected.length === 0) {
+            toast.error('Selecione pelo menos uma figura para publicar.');
+            return;
+        }
+
+        setIsPublishingNew(true);
+        setRunningScript('publish_new');
+        addLog(`Iniciando publicação unificada de ${selected.length} figura(s) (R2 + Supabase + Sinônimos + Sheets)...`);
+        try {
+            const res = await fetch('/api/admin/automation/publish-new', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ items: selected })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Erro ao publicar figuras');
+
+            (data.results || []).forEach((r: any) => {
+                if (r.success) {
+                    addLog(`[OK] Publicado #${r.id}: ${r.figureName} ➔ ${r.imagem_url}`);
+                } else {
+                    addLog(`[FALHA] ${r.figureName}: ${r.error}`);
+                }
+            });
+
+            if (data.synonymsGenerated > 0) {
+                addLog(`[OK] Sinônimos IA gerados em lote para ${data.synonymsGenerated} figura(s).`);
+            }
+            if (data.sheetMirror?.success) {
+                addLog(`[OK] Planilha espelhada (${data.sheetMirror.totalFigures} figuras em ${data.sheetMirror.durationMs}ms).`);
+            } else if (data.sheetMirror?.error) {
+                addLog(`[FALHA] Espelho Sheets: ${data.sheetMirror.error}`);
+            }
+
+            toast.success(`${data.publishedCount} figura(s) publicada(s) com sucesso!`);
+            await fetchPendingPublish();
+            setPricingRefreshSignal(prev => prev + 1);
+        } catch (err: any) {
+            addLog(`Erro: ${err.message}`);
+            toast.error(err.message || 'Falha na publicação');
+        } finally {
+            setIsPublishingNew(false);
+            setRunningScript(null);
+        }
+    };
+
+    const handleMirrorSheets = async () => {
+        setIsMirroringSheets(true);
+        setRunningScript('mirror_sheets');
+        addLog('Iniciando espelhamento unidirecional Supabase ➔ Google Sheets...');
+        try {
+            const res = await fetch('/api/admin/automation/mirror-sheets', { method: 'POST' });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Erro ao espelhar planilha');
+
+            addLog(`[OK] Espelho concluído: ${data.totalFigures} figuras sincronizadas em ${data.durationMs}ms (unmerged=${data.unmergedCount}).`);
+            toast.success(`Planilha atualizada com ${data.totalFigures} figuras!`);
+        } catch (err: any) {
+            addLog(`Erro: ${err.message}`);
+            toast.error(err.message || 'Falha ao espelhar planilha');
+        } finally {
+            setIsMirroringSheets(false);
+            setRunningScript(null);
+        }
+    };
+
     const uniqueCategories = Array.from(new Set(organizedArchives.map(a => a.category))).filter(Boolean);
     const readyCoversCount = organizedArchives.filter(a => a.hasWebpCover).length;
     const pendingCoversCount = organizedArchives.length - readyCoversCount;
+
+    // Fila de pacotes pendentes de capa (respeitando filtro de categoria/busca atual se aplicável)
+    const pendingArchivesQueue = organizedArchives.filter(arc => !arc.hasWebpCover);
+    const currentPreviewPendingIdx = previewArchive
+        ? pendingArchivesQueue.findIndex(arc => arc.fullPath === previewArchive.path)
+        : -1;
+    const nextPendingArchive = currentPreviewPendingIdx >= 0
+        ? pendingArchivesQueue[currentPreviewPendingIdx + 1] || null
+        : (pendingArchivesQueue.find(arc => arc.fullPath !== previewArchive?.path) || null);
+    const previewQueuePosition = currentPreviewPendingIdx >= 0
+        ? { current: currentPreviewPendingIdx + 1, total: pendingArchivesQueue.length }
+        : null;
 
     // Filtro dos pacotes organizados
     const filteredOrganized = organizedArchives.filter(arc => {
@@ -368,11 +525,32 @@ function AutomationPageContent() {
             {previewArchive && (
                 <ArchivePreviewModal
                     isOpen={previewModalOpen}
-                    onClose={() => setPreviewArchive(null)}
+                    onClose={() => {
+                        setPreviewModalOpen(false);
+                        setPreviewArchive(null);
+                    }}
                     archivePath={previewArchive.path}
                     figureName={previewArchive.name}
                     categoryName={previewArchive.category}
-                    onSaved={() => fetchOrganizedArchives()}
+                    hasNext={Boolean(nextPendingArchive)}
+                    queuePosition={previewQueuePosition}
+                    onSaveAndNext={() => {
+                        if (nextPendingArchive) {
+                            setPreviewArchive({
+                                path: nextPendingArchive.fullPath,
+                                name: nextPendingArchive.figureName,
+                                category: nextPendingArchive.category
+                            });
+                            setPreviewModalOpen(true);
+                        } else {
+                            setPreviewModalOpen(false);
+                            setPreviewArchive(null);
+                        }
+                    }}
+                    onSaved={() => {
+                        fetchOrganizedArchives();
+                        fetchPendingPublish();
+                    }}
                 />
             )}
 
@@ -517,7 +695,7 @@ function AutomationPageContent() {
                                 )}
                             </div>
                             <div className="text-[11px] text-zinc-400 mt-1">
-                                {runningScript ? 'Processando script em segundo plano' : 'Pipeline de 6 passos disponível'}
+                                {runningScript ? 'Processando operação em andamento' : 'Esteira direta R2 ➔ Supabase ➔ Sheets'}
                             </div>
                         </div>
                     </div>
@@ -678,8 +856,8 @@ function AutomationPageContent() {
                                         </div>
                                     </div>
 
-                                    {/* Pasta de Destino + Confiança */}
-                                    <div className="flex items-center gap-2 shrink-0 justify-end">
+                                    {/* Pasta de Destino + Estúdio + Confiança */}
+                                    <div className="flex items-center gap-2 shrink-0 justify-end flex-wrap">
                                         {categoryFolders && categoryFolders.length > 0 ? (
                                             <select
                                                 value={item.targetFolder}
@@ -697,8 +875,24 @@ function AutomationPageContent() {
                                             </span>
                                         )}
 
+                                        <select
+                                            value={item.studio || ''}
+                                            onChange={(e) => updateAnalyzedStudio(idx, e.target.value)}
+                                            onClick={(e) => e.stopPropagation()}
+                                            className="bg-zinc-900 hover:bg-zinc-850 border border-zinc-800 focus:border-zinc-600 text-[11px] font-mono text-zinc-300 rounded-lg px-2.5 py-1 outline-none transition-colors cursor-pointer max-w-[155px]"
+                                            title="Estúdio modelador"
+                                        >
+                                            <option value="">Studio (selecione)</option>
+                                            {item.studio && !officialStudios.includes(item.studio) && (
+                                                <option value={item.studio}>{item.studio} (novo)</option>
+                                            )}
+                                            {officialStudios.map(st => (
+                                                <option key={st} value={st}>{st}</option>
+                                            ))}
+                                        </select>
+
                                         <span className="text-[10px] font-mono font-bold text-zinc-400 shrink-0 px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800">
-                                            {Math.round(item.confidence * 100)}%
+                                            {item.confianca ?? Math.round((item.confidence || 0.95) * 100)}%
                                         </span>
                                     </div>
                                 </div>
@@ -887,229 +1081,278 @@ function AutomationPageContent() {
                 )}
             </div>
 
-            {/* SEÇÃO 3: PIPELINE DE SINCRONIZAÇÃO & ESTEIRA */}
+            {/* SEÇÃO 3: PUBLICAÇÃO DIRETA & ESTEIRA UNIFICADA */}
             <div className="space-y-4 relative z-10">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-zinc-900">
                     <div>
                         <h2 className="text-sm font-bold text-zinc-100 flex items-center gap-2">
                             <Rocket className="w-4 h-4 text-zinc-400" />
-                            <span>Pipeline de Sincronização & Esteira</span>
+                            <span>3. Publicação Direta (R2 + Supabase + Espelho Planilha + IA)</span>
                         </h2>
                         <p className="text-xs text-zinc-400 mt-0.5">
-                            Execute cada etapa sequencialmente de 1 a 6 ou dispare o pipeline completo.
+                            Publica figuras novas direto no catálogo (R2 sanitizado + Supabase + sinônimos IA em lote) e espelha a planilha como guia visual.
                         </p>
                     </div>
 
-                    {/* Botão de Pipeline Completo */}
+                    <div className="flex items-center gap-2 shrink-0">
+                        <button
+                            type="button"
+                            onClick={fetchPendingPublish}
+                            disabled={loadingPendingPublish || isPublishingNew}
+                            className="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-white transition-all cursor-pointer"
+                            title="Reescanear pacotes prontos para publicar"
+                        >
+                            <RefreshCw className={`w-3.5 h-3.5 ${loadingPendingPublish ? 'animate-spin' : ''}`} />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handlePublishSelected}
+                            disabled={runningScript !== null || pendingPublish.filter(i => i.selected).length === 0}
+                            className="py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-2 transition-all shadow-sm disabled:opacity-40 cursor-pointer"
+                        >
+                            <UploadCloud className={`w-3.5 h-3.5 ${isPublishingNew ? 'animate-pulse' : ''}`} />
+                            <span>
+                                {isPublishingNew
+                                    ? 'Publicando...'
+                                    : `Publicar Selecionadas (${pendingPublish.filter(i => i.selected).length})`}
+                            </span>
+                        </button>
+                    </div>
+                </div>
+
+                {/* Lista de Figuras Prontas (Com capa e ausentes do Supabase) */}
+                <div className="bg-zinc-900/40 border border-zinc-800/80 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                                Prontas para Publicar ({pendingPublish.length})
+                            </span>
+                            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-400">
+                                R2 sanitizado + Supabase + Sinônimos + Sheets
+                            </span>
+                        </div>
+
+                        {pendingPublish.length > 0 && (
+                            <label className="text-[11px] text-zinc-400 flex items-center gap-1.5 cursor-pointer select-none">
+                                <input
+                                    type="checkbox"
+                                    checked={pendingPublish.every(i => i.selected)}
+                                    onChange={(e) => toggleAllPublishSelect(e.target.checked)}
+                                    className="rounded border-zinc-700 bg-zinc-900 text-zinc-100"
+                                />
+                                <span>Selecionar todas</span>
+                            </label>
+                        )}
+                    </div>
+
+                    {loadingPendingPublish ? (
+                        <div className="flex items-center justify-center p-6 text-zinc-500 text-xs gap-2 font-mono">
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            Conferindo pastas locais vs. Supabase...
+                        </div>
+                    ) : pendingPublish.length === 0 ? (
+                        <div className="p-5 text-center rounded-xl bg-zinc-950/60 border border-zinc-800/80 text-xs text-zinc-400 flex items-center justify-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                            <span>Todas as figuras com capa em <code className="font-mono text-zinc-300">{baseFolder}</code> já estão publicadas no Supabase.</span>
+                        </div>
+                    ) : (
+                        <div className="space-y-2 max-h-80 overflow-y-auto pr-1 custom-scrollbar">
+                            {pendingPublish.map((item, idx) => (
+                                <div
+                                    key={`${item.category}-${item.figureName}`}
+                                    className={`p-3 rounded-xl border transition-all flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs ${
+                                        item.selected
+                                            ? 'bg-zinc-950/90 border-zinc-700/80 text-zinc-100'
+                                            : 'bg-zinc-950/40 border-zinc-900 text-zinc-500 opacity-55'
+                                    }`}
+                                >
+                                    <div
+                                        onClick={() => togglePublishSelect(idx)}
+                                        className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer select-none"
+                                    >
+                                        <input
+                                            type="checkbox"
+                                            checked={item.selected}
+                                            onChange={() => togglePublishSelect(idx)}
+                                            onClick={(e) => e.stopPropagation()}
+                                            className="rounded border-zinc-700 bg-zinc-900 shrink-0 cursor-pointer"
+                                        />
+                                        <div className="min-w-0">
+                                            <div className="flex items-center gap-2 flex-wrap">
+                                                <span className="font-bold text-zinc-100 truncate">{item.figureName}</span>
+                                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
+                                                    {item.category}
+                                                </span>
+                                                {item.hasMetaFile && (
+                                                    <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
+                                                        IA Meta
+                                                    </span>
+                                                )}
+                                                {item.altura_cm && item.altura_cm > 0 && (
+                                                    <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
+                                                        📏 {item.altura_cm}×{item.largura_cm || 0}×{item.profundidade_cm || 0}cm
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <div className="text-[10px] font-mono text-zinc-500 truncate mt-0.5">
+                                                Série: {item.serie} • Capa: {item.coverFile}
+                                                {item.hoverFile || (item.extraFiles && item.extraFiles.length > 0)
+                                                    ? ` (${[
+                                                        item.hoverFile ? '+ Hover' : '',
+                                                        item.extraFiles && item.extraFiles.length > 0
+                                                            ? `+ ${item.extraFiles.length} ${item.extraFiles.length === 1 ? 'extra' : 'extras'}`
+                                                            : '',
+                                                    ]
+                                                        .filter(Boolean)
+                                                        .join(' ')})`
+                                                    : ''}
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div className="flex items-center gap-2 shrink-0">
+                                        <select
+                                            value={item.studio || ''}
+                                            onChange={(e) => updatePublishStudio(idx, e.target.value)}
+                                            onClick={(e) => e.stopPropagation()}
+                                            className={`bg-zinc-900 hover:bg-zinc-850 border text-[11px] font-mono rounded-lg px-2.5 py-1.5 outline-none transition-colors cursor-pointer min-w-[175px] ${
+                                                item.studio
+                                                    ? 'border-zinc-700 text-zinc-200'
+                                                    : 'border-amber-500/40 text-amber-300'
+                                            }`}
+                                            title="Estúdio modelador"
+                                        >
+                                            <option value="">Sem Studio / Selecione</option>
+                                            {item.studio && !officialStudios.includes(item.studio) && (
+                                                <option value={item.studio}>{item.studio} (novo)</option>
+                                            )}
+                                            {officialStudios.map(st => (
+                                                <option key={st} value={st}>{st}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+
+                {/* Ação Rápida: Espelhar Supabase -> Planilha */}
+                <div className={clsx(
+                    "p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-all",
+                    isMirroringSheets
+                        ? "bg-zinc-900 border-emerald-500/50 shadow-sm"
+                        : "bg-zinc-900/40 border-zinc-850 hover:border-zinc-700/80"
+                )}>
+                    <div>
+                        <div className="flex items-center gap-2 text-xs font-bold text-zinc-100 mb-1">
+                            <FileSpreadsheet size={14} className="text-emerald-400" />
+                            <span>Espelhar Supabase ➔ Planilha</span>
+                            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-400 font-normal">Unidirecional</span>
+                        </div>
+                        <p className="text-[11px] text-zinc-400">
+                            Atualiza a planilha Lojinha3D como guia visual limpo (~3s), sem células mescladas.
+                        </p>
+                    </div>
                     <button
                         type="button"
-                        onClick={() => handleRunScript('lojinha3d', 'Pipeline Completo (lojinha3d.bat)')}
+                        onClick={handleMirrorSheets}
                         disabled={runningScript !== null}
-                        className="py-2 px-4 rounded-xl bg-zinc-100 hover:bg-white text-zinc-950 font-bold text-xs flex items-center gap-2 transition-all shrink-0 shadow-sm disabled:opacity-50 cursor-pointer"
+                        className="py-2 px-4 rounded-lg bg-zinc-950 hover:bg-zinc-850 border border-zinc-800 text-zinc-200 font-semibold text-xs flex items-center justify-center gap-1.5 transition-all shrink-0 disabled:opacity-50 cursor-pointer"
                     >
-                        <Play className={`w-3.5 h-3.5 ${runningScript === 'lojinha3d' ? 'animate-spin' : ''}`} />
-                        <span>{runningScript === 'lojinha3d' ? 'Executando Pipeline...' : 'Executar Todos (lojinha3d.bat)'}</span>
+                        <RefreshCw className={`w-3 h-3 ${isMirroringSheets ? 'animate-spin' : ''}`} />
+                        <span>{isMirroringSheets ? 'Espelhando...' : 'Espelhar Supabase ➔ Planilha'}</span>
                     </button>
                 </div>
 
-                {/* Stepper Visual Flow Bar */}
-                <div className="hidden lg:flex items-center justify-between p-2.5 rounded-xl bg-zinc-950/60 border border-zinc-850 text-[11px] font-mono text-zinc-400 overflow-x-auto">
-                    <span className="flex items-center gap-1.5"><strong className="text-zinc-200">1.</strong> Pastas Locais</span>
-                    <ArrowRight size={12} className="text-zinc-600" />
-                    <span className="flex items-center gap-1.5"><strong className="text-zinc-200">2.</strong> WebP & Ícones</span>
-                    <ArrowRight size={12} className="text-zinc-600" />
-                    <span className="flex items-center gap-1.5"><strong className="text-zinc-200">3.</strong> Cloudflare R2</span>
-                    <ArrowRight size={12} className="text-zinc-600" />
-                    <span className="flex items-center gap-1.5"><strong className="text-zinc-200">4.</strong> Ingestão Supabase</span>
-                    <ArrowRight size={12} className="text-zinc-600" />
-                    <span className="flex items-center gap-1.5"><strong className="text-zinc-200">5.</strong> Sync IDs Sheets</span>
-                    <ArrowRight size={12} className="text-zinc-600" />
-                    <span className="flex items-center gap-1.5"><strong className="text-zinc-200">6.</strong> IA Sinônimos</span>
-                </div>
+                {/* Acordeão recolhido por padrão: Scripts Legados (PowerShell / Python) */}
+                <div className="rounded-xl border border-zinc-850 bg-zinc-950/50 overflow-hidden">
+                    <button
+                        type="button"
+                        onClick={() => setShowLegacyScripts(prev => !prev)}
+                        className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-semibold text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/40 transition-colors cursor-pointer"
+                    >
+                        <span className="flex items-center gap-2 font-mono">
+                            <Terminal size={13} />
+                            Scripts Legados (PowerShell / Python)
+                        </span>
+                        {showLegacyScripts ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                    </button>
 
-                {/* Grade dos 6 passos da esteira */}
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {/* Passo 1: Criar Pastas */}
-                    <div className={clsx(
-                        "p-4 rounded-xl border flex flex-col justify-between gap-3 transition-all",
-                        runningScript === 'powershell_organizar' 
-                            ? "bg-zinc-900 border-emerald-500/50 shadow-sm" 
-                            : "bg-zinc-900/40 border-zinc-850 hover:border-zinc-700/80"
-                    )}>
-                        <div>
-                            <div className="flex items-center justify-between mb-1.5">
-                                <div className="flex items-center gap-2 text-xs font-bold text-zinc-100">
-                                    <span className="w-5 h-5 rounded-md bg-zinc-800 text-zinc-300 font-mono text-[11px] flex items-center justify-center font-bold">1</span>
-                                    <span>Criar Pastas</span>
-                                </div>
-                                <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-zinc-950 border border-zinc-800 text-zinc-400">PowerShell</span>
+                    {showLegacyScripts && (
+                        <div className="p-4 pt-2 border-t border-zinc-900 space-y-3">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <p className="text-[11px] text-zinc-500">
+                                    Ferramentas pontuais herdadas (ex.: gerar WebP/ícones em lote ou rodar pipeline antigo).
+                                </p>
+                                <button
+                                    type="button"
+                                    onClick={() => handleRunScript('lojinha3d', 'Pipeline Legado Completo (lojinha3d.bat)')}
+                                    disabled={runningScript !== null}
+                                    className="py-1.5 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 font-semibold text-[11px] flex items-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
+                                >
+                                    <Play className={`w-3 h-3 ${runningScript === 'lojinha3d' ? 'animate-spin' : ''}`} />
+                                    <span>Executar lojinha3d.bat</span>
+                                </button>
                             </div>
-                            <p className="text-[11px] text-zinc-400">
-                                Cria pasta para cada RAR/ZIP solto e move para o destino.
-                            </p>
-                        </div>
-                        <button
-                            type="button"
-                            onClick={() => handleRunScript('powershell_organizar', '1. Criar Pastas (Script.ps1)')}
-                            disabled={runningScript !== null}
-                            className="w-full py-1.5 px-3 rounded-lg bg-zinc-950 hover:bg-zinc-850 border border-zinc-800 text-zinc-200 font-semibold text-xs flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
-                        >
-                            <Play className={`w-3 h-3 ${runningScript === 'powershell_organizar' ? 'animate-spin' : ''}`} />
-                            <span>{runningScript === 'powershell_organizar' ? 'Rodando...' : 'Rodar Passo 1'}</span>
-                        </button>
-                    </div>
 
-                    {/* Passo 2: WebP e GSheets */}
-                    <div className={clsx(
-                        "p-4 rounded-xl border flex flex-col justify-between gap-3 transition-all",
-                        runningScript === 'powershell_imagens' 
-                            ? "bg-zinc-900 border-emerald-500/50 shadow-sm" 
-                            : "bg-zinc-900/40 border-zinc-850 hover:border-zinc-700/80"
-                    )}>
-                        <div>
-                            <div className="flex items-center justify-between mb-1.5">
-                                <div className="flex items-center gap-2 text-xs font-bold text-zinc-100">
-                                    <span className="w-5 h-5 rounded-md bg-zinc-800 text-zinc-300 font-mono text-[11px] flex items-center justify-center font-bold">2</span>
-                                    <span>WebP e Planilha</span>
-                                </div>
-                                <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-zinc-950 border border-zinc-800 text-zinc-400">PowerShell</span>
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                                <button
+                                    type="button"
+                                    onClick={() => handleRunScript('powershell_imagens', 'Legado: WebP e Ícones (Script.ps1)')}
+                                    disabled={runningScript !== null}
+                                    className="p-2.5 rounded-lg bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-800 text-left text-xs text-zinc-300 flex items-center justify-between transition-all disabled:opacity-50 cursor-pointer"
+                                >
+                                    <span>WebP & Ícones (Script.ps1)</span>
+                                    <Play className="w-3 h-3 text-zinc-500" />
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => handleRunScript('upload', 'Legado: Upload Cloudflare (upload.py)')}
+                                    disabled={runningScript !== null}
+                                    className="p-2.5 rounded-lg bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-800 text-left text-xs text-zinc-300 flex items-center justify-between transition-all disabled:opacity-50 cursor-pointer"
+                                >
+                                    <span>Upload R2 (upload.py)</span>
+                                    <Play className="w-3 h-3 text-zinc-500" />
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => handleRunScript('importar', 'Legado: Planilha ➔ Supabase (importar.py)')}
+                                    disabled={runningScript !== null}
+                                    className="p-2.5 rounded-lg bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-800 text-left text-xs text-zinc-300 flex items-center justify-between transition-all disabled:opacity-50 cursor-pointer"
+                                >
+                                    <span>Importar Sheets (importar.py)</span>
+                                    <Play className="w-3 h-3 text-zinc-500" />
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => handleRunScript('atualizar', 'Legado: IDs Supabase ➔ Sheets (atualizar.py)')}
+                                    disabled={runningScript !== null}
+                                    className="p-2.5 rounded-lg bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-800 text-left text-xs text-zinc-300 flex items-center justify-between transition-all disabled:opacity-50 cursor-pointer"
+                                >
+                                    <span>Atualizar IDs (atualizar.py)</span>
+                                    <Play className="w-3 h-3 text-zinc-500" />
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => handleRunScript('gen_sinonimos', 'Legado: Sinônimos IA (gen_sinonimos.py)')}
+                                    disabled={runningScript !== null}
+                                    className="p-2.5 rounded-lg bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-800 text-left text-xs text-zinc-300 flex items-center justify-between transition-all disabled:opacity-50 cursor-pointer"
+                                >
+                                    <span>Sinônimos IA (gen_sinonimos.py)</span>
+                                    <Play className="w-3 h-3 text-zinc-500" />
+                                </button>
                             </div>
-                            <p className="text-[11px] text-zinc-400">
-                                Converte fotos para WebP, gera ícones e preenche o Sheets.
-                            </p>
                         </div>
-                        <button
-                            type="button"
-                            onClick={() => handleRunScript('powershell_imagens', '2. WebP e GSheets (Script.ps1)')}
-                            disabled={runningScript !== null}
-                            className="w-full py-1.5 px-3 rounded-lg bg-zinc-950 hover:bg-zinc-850 border border-zinc-800 text-zinc-200 font-semibold text-xs flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
-                        >
-                            <Play className={`w-3 h-3 ${runningScript === 'powershell_imagens' ? 'animate-spin' : ''}`} />
-                            <span>{runningScript === 'powershell_imagens' ? 'Rodando...' : 'Rodar Passo 2'}</span>
-                        </button>
-                    </div>
-
-                    {/* Passo 3: Upload de Imagens */}
-                    <div className={clsx(
-                        "p-4 rounded-xl border flex flex-col justify-between gap-3 transition-all",
-                        runningScript === 'upload' 
-                            ? "bg-zinc-900 border-emerald-500/50 shadow-sm" 
-                            : "bg-zinc-900/40 border-zinc-850 hover:border-zinc-700/80"
-                    )}>
-                        <div>
-                            <div className="flex items-center justify-between mb-1.5">
-                                <div className="flex items-center gap-2 text-xs font-bold text-zinc-100">
-                                    <span className="w-5 h-5 rounded-md bg-zinc-800 text-zinc-300 font-mono text-[11px] flex items-center justify-center font-bold">3</span>
-                                    <span>Upload Cloudflare</span>
-                                </div>
-                                <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-zinc-950 border border-zinc-800 text-zinc-400">Python / R2</span>
-                            </div>
-                            <p className="text-[11px] text-zinc-400">
-                                Envia fotos para Cloudflare R2 e preenche coluna Imagem.
-                            </p>
-                        </div>
-                        <button
-                            type="button"
-                            onClick={() => handleRunScript('upload', '3. Upload de Imagens (upload.py)')}
-                            disabled={runningScript !== null}
-                            className="w-full py-1.5 px-3 rounded-lg bg-zinc-950 hover:bg-zinc-850 border border-zinc-800 text-zinc-200 font-semibold text-xs flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
-                        >
-                            <Play className={`w-3 h-3 ${runningScript === 'upload' ? 'animate-spin' : ''}`} />
-                            <span>{runningScript === 'upload' ? 'Rodando...' : 'Rodar Passo 3'}</span>
-                        </button>
-                    </div>
-
-                    {/* Passo 4: Planilha ➔ Supabase */}
-                    <div className={clsx(
-                        "p-4 rounded-xl border flex flex-col justify-between gap-3 transition-all",
-                        runningScript === 'importar' 
-                            ? "bg-zinc-900 border-emerald-500/50 shadow-sm" 
-                            : "bg-zinc-900/40 border-zinc-850 hover:border-zinc-700/80"
-                    )}>
-                        <div>
-                            <div className="flex items-center justify-between mb-1.5">
-                                <div className="flex items-center gap-2 text-xs font-bold text-zinc-100">
-                                    <span className="w-5 h-5 rounded-md bg-zinc-800 text-zinc-300 font-mono text-[11px] flex items-center justify-center font-bold">4</span>
-                                    <span>Planilha ➔ Supabase</span>
-                                </div>
-                                <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-zinc-950 border border-zinc-800 text-zinc-400">Python / PostgREST</span>
-                            </div>
-                            <p className="text-[11px] text-zinc-400">
-                                Lê todas as abas da Planilha e sincroniza no Supabase.
-                            </p>
-                        </div>
-                        <button
-                            type="button"
-                            onClick={() => handleRunScript('importar', '4. Planilha ➔ Supabase (importar.py)')}
-                            disabled={runningScript !== null}
-                            className="w-full py-1.5 px-3 rounded-lg bg-zinc-950 hover:bg-zinc-850 border border-zinc-800 text-zinc-200 font-semibold text-xs flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
-                        >
-                            <Play className={`w-3 h-3 ${runningScript === 'importar' ? 'animate-spin' : ''}`} />
-                            <span>{runningScript === 'importar' ? 'Rodando...' : 'Rodar Passo 4'}</span>
-                        </button>
-                    </div>
-
-                    {/* Passo 5: Supabase ➔ Planilha */}
-                    <div className={clsx(
-                        "p-4 rounded-xl border flex flex-col justify-between gap-3 transition-all",
-                        runningScript === 'atualizar' 
-                            ? "bg-zinc-900 border-emerald-500/50 shadow-sm" 
-                            : "bg-zinc-900/40 border-zinc-850 hover:border-zinc-700/80"
-                    )}>
-                        <div>
-                            <div className="flex items-center justify-between mb-1.5">
-                                <div className="flex items-center gap-2 text-xs font-bold text-zinc-100">
-                                    <span className="w-5 h-5 rounded-md bg-zinc-800 text-zinc-300 font-mono text-[11px] flex items-center justify-center font-bold">5</span>
-                                    <span>Supabase ➔ Planilha</span>
-                                </div>
-                                <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-zinc-950 border border-zinc-800 text-zinc-400">Python</span>
-                            </div>
-                            <p className="text-[11px] text-zinc-400">
-                                Grava os IDs do Supabase de volta na coluna ID do Sheets.
-                            </p>
-                        </div>
-                        <button
-                            type="button"
-                            onClick={() => handleRunScript('atualizar', '5. Supabase ➔ Planilha (atualizar.py)')}
-                            disabled={runningScript !== null}
-                            className="w-full py-1.5 px-3 rounded-lg bg-zinc-950 hover:bg-zinc-850 border border-zinc-800 text-zinc-200 font-semibold text-xs flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
-                        >
-                            <Play className={`w-3 h-3 ${runningScript === 'atualizar' ? 'animate-spin' : ''}`} />
-                            <span>{runningScript === 'atualizar' ? 'Rodando...' : 'Rodar Passo 5'}</span>
-                        </button>
-                    </div>
-
-                    {/* Passo 6: Sinônimos IA */}
-                    <div className={clsx(
-                        "p-4 rounded-xl border flex flex-col justify-between gap-3 transition-all",
-                        runningScript === 'gen_sinonimos' 
-                            ? "bg-zinc-900 border-emerald-500/50 shadow-sm" 
-                            : "bg-zinc-900/40 border-zinc-850 hover:border-zinc-700/80"
-                    )}>
-                        <div>
-                            <div className="flex items-center justify-between mb-1.5">
-                                <div className="flex items-center gap-2 text-xs font-bold text-zinc-100">
-                                    <span className="w-5 h-5 rounded-md bg-zinc-800 text-zinc-300 font-mono text-[11px] flex items-center justify-center font-bold">6</span>
-                                    <span>Sinônimos IA</span>
-                                </div>
-                                <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-zinc-950 border border-zinc-800 text-zinc-400">Gemini Flash</span>
-                            </div>
-                            <p className="text-[11px] text-zinc-400">
-                                Gera sinônimos e palavras-chave de busca com IA.
-                            </p>
-                        </div>
-                        <button
-                            type="button"
-                            onClick={() => handleRunScript('gen_sinonimos', '6. Sinônimos IA (gen_sinonimos.py)')}
-                            disabled={runningScript !== null}
-                            className="w-full py-1.5 px-3 rounded-lg bg-zinc-950 hover:bg-zinc-850 border border-zinc-800 text-zinc-200 font-semibold text-xs flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
-                        >
-                            <Play className={`w-3 h-3 ${runningScript === 'gen_sinonimos' ? 'animate-spin' : ''}`} />
-                            <span>{runningScript === 'gen_sinonimos' ? 'Rodando...' : 'Rodar Passo 6'}</span>
-                        </button>
-                    </div>
+                    )}
                 </div>
             </div>
+
+            {/* SEÇÃO 4: PRECIFICAÇÃO RÁPIDA (.GOO + MEDIDAS -> VITRINE) */}
+            <QuickPricingSection
+                refreshSignal={pricingRefreshSignal}
+                onLog={addLog}
+            />
 
             {/* CONSOLE TERMINAL DE LOGS */}
             <div className="bg-zinc-950 border border-zinc-850 rounded-2xl p-4 shadow-sm space-y-3 relative z-10">

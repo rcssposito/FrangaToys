@@ -1,4 +1,5 @@
 import { google } from 'googleapis';
+import { supabaseAdmin as supabase } from '@/lib/supabase';
 
 const SPREADSHEET_ID = process.env.GOOGLE_SPREADSHEET_ID || '10HlBpX_9yz85V0zxnItQ61G2kdEAYECP65GwbnEwwew';
 const VALID_TABS = ['Anime', 'Games', 'Marvel', 'DC', 'Random'];
@@ -191,4 +192,279 @@ export async function deleteFigureRowFromSheets({
             error: err.message || 'Erro de comunicação com o Google Sheets',
         };
     }
+}
+
+export interface MirrorCatalogResult {
+    success: boolean;
+    totalFigures: number;
+    byTab: Record<string, number>;
+    deletedEmptyTab: boolean;
+    unmergedCount: number;
+    durationMs: number;
+}
+
+/**
+ * Espelho unidirecional Supabase -> Google Sheets (Lojinha3D).
+ * Mantém a planilha higienizada (sem merges em Series, com formatação condicional suave
+ * e dropdown oficial de Studios) para servir como guia visual de consulta.
+ */
+export async function mirrorCatalogToSheets(): Promise<MirrorCatalogResult> {
+    const startMs = Date.now();
+    const sheets = getGoogleSheetsClient();
+
+    // 1. Buscar todas as figuras (id > 0) paginadas + estúdios oficiais
+    const allFigures: any[] = [];
+    let from = 0;
+    const step = 1000;
+    while (true) {
+        const { data, error } = await supabase
+            .from('figuras')
+            .select(`
+                id,
+                nome,
+                imagem_url,
+                series (
+                    nome,
+                    categorias ( nome )
+                ),
+                studios ( nome )
+            `)
+            .gt('id', 0)
+            .order('id', { ascending: true })
+            .range(from, from + step - 1);
+
+        if (error) throw error;
+        if (!data || data.length === 0) break;
+        allFigures.push(...data);
+        if (data.length < step) break;
+        from += step;
+    }
+
+    const { data: studiosRows, error: studiosErr } = await supabase
+        .from('studios')
+        .select('nome')
+        .neq('id', 0)
+        .not('nome', 'is', null)
+        .order('nome', { ascending: true });
+
+    if (studiosErr) throw studiosErr;
+
+    const officialStudios = Array.from(
+        new Set(
+            (studiosRows || [])
+                .map((s: any) => String(s.nome || '').trim())
+                .filter(Boolean)
+        )
+    ).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+
+    // 2. Agrupar linhas por aba válida
+    const rowsByTab: Record<string, Array<[string, string, string, number, string]>> = {
+        Anime: [],
+        Games: [],
+        Marvel: [],
+        DC: [],
+        Random: [],
+    };
+
+    for (const fig of allFigures) {
+        const serieObj = Array.isArray(fig.series) ? fig.series[0] : fig.series;
+        const catObj = Array.isArray(serieObj?.categorias) ? serieObj.categorias[0] : serieObj?.categorias;
+        const studioObj = Array.isArray(fig.studios) ? fig.studios[0] : fig.studios;
+
+        const rawCat = String(catObj?.nome || 'Random').trim();
+        const targetTab = VALID_TABS.find((t) => t.toLowerCase() === rawCat.toLowerCase()) || 'Random';
+
+        const serieName = String(serieObj?.nome || '').trim();
+        const figureName = String(fig.nome || '').trim();
+        const imageUrl = String(fig.imagem_url || '').trim();
+        const studioName = String(studioObj?.nome || '').trim();
+
+        if (!figureName) continue;
+        rowsByTab[targetTab].push([serieName, figureName, imageUrl, Number(fig.id), studioName]);
+    }
+
+    for (const tab of VALID_TABS) {
+        rowsByTab[tab].sort((a, b) => {
+            const cmpSerie = a[0].toLowerCase().localeCompare(b[0].toLowerCase());
+            if (cmpSerie !== 0) return cmpSerie;
+            return a[1].toLowerCase().localeCompare(b[1].toLowerCase());
+        });
+    }
+
+    // 3. Ler metadados estruturais da planilha
+    const metaRes = await sheets.spreadsheets.get({
+        spreadsheetId: SPREADSHEET_ID,
+        includeGridData: false,
+    });
+
+    const sheetList = metaRes.data.sheets || [];
+    const prepRequests: any[] = [];
+    const postRequests: any[] = [];
+    let deletedEmptyTab = false;
+    let unmergedCount = 0;
+
+    // Remover aba vazia legada se existir
+    const emptyCatalogTab = sheetList.find(
+        (s) => (s.properties?.title || '').trim() === 'Catálogo de Figures 3D'
+    );
+    if (emptyCatalogTab && typeof emptyCatalogTab.properties?.sheetId === 'number') {
+        prepRequests.push({
+            deleteSheet: { sheetId: emptyCatalogTab.properties.sheetId },
+        });
+        deletedEmptyTab = true;
+    }
+
+    for (const tab of VALID_TABS) {
+        const sheetObj = sheetList.find((s) => s.properties?.title === tab);
+        const sheetId = sheetObj?.properties?.sheetId;
+        if (typeof sheetId !== 'number') continue;
+
+        const targetRowCount = Math.max(rowsByTab[tab].length + 1, 2);
+        const currentRowCount = sheetObj?.properties?.gridProperties?.rowCount || 1000;
+        const merges = sheetObj?.merges || [];
+
+        if (merges.length > 0) {
+            unmergedCount += merges.length;
+            prepRequests.push({
+                unmergeCells: {
+                    range: {
+                        sheetId,
+                        startRowIndex: 0,
+                        endRowIndex: Math.max(currentRowCount, targetRowCount),
+                        startColumnIndex: 0,
+                        endColumnIndex: 5,
+                    },
+                },
+            });
+        }
+
+        const existingCondFormats = sheetObj?.conditionalFormats || [];
+        for (let idx = existingCondFormats.length - 1; idx >= 0; idx--) {
+            prepRequests.push({
+                deleteConditionalFormatRule: {
+                    sheetId,
+                    index: idx,
+                },
+            });
+        }
+
+        prepRequests.push({
+            updateSheetProperties: {
+                properties: {
+                    sheetId,
+                    gridProperties: {
+                        rowCount: targetRowCount,
+                        columnCount: 5,
+                        frozenRowCount: 1,
+                    },
+                },
+                fields: 'gridProperties.rowCount,gridProperties.columnCount,gridProperties.frozenRowCount',
+            },
+        });
+
+        // Formatação condicional suave para Series repetidas em linhas consecutivas
+        postRequests.push({
+            addConditionalFormatRule: {
+                rule: {
+                    ranges: [
+                        {
+                            sheetId,
+                            startRowIndex: 1,
+                            endRowIndex: targetRowCount,
+                            startColumnIndex: 0,
+                            endColumnIndex: 1,
+                        },
+                    ],
+                    booleanRule: {
+                        condition: {
+                            type: 'CUSTOM_FORMULA',
+                            values: [{ userEnteredValue: '=(A2=A1)*(A2<>"")>0' }],
+                        },
+                        format: {
+                            textFormat: {
+                                foregroundColor: { red: 0.62, green: 0.64, blue: 0.69 },
+                            },
+                        },
+                    },
+                },
+                index: 0,
+            },
+        });
+
+        if (officialStudios.length > 0) {
+            postRequests.push({
+                setDataValidation: {
+                    range: {
+                        sheetId,
+                        startRowIndex: 1,
+                        endRowIndex: targetRowCount,
+                        startColumnIndex: 4,
+                        endColumnIndex: 5,
+                    },
+                    rule: {
+                        condition: {
+                            type: 'ONE_OF_LIST',
+                            values: officialStudios.map((name) => ({ userEnteredValue: name })),
+                        },
+                        showCustomUi: true,
+                        strict: false,
+                    },
+                },
+            });
+        }
+    }
+
+    // 4. Executar preparação estrutural (unmerge, limpar regras antigas, ajustar dimensões)
+    if (prepRequests.length > 0) {
+        await sheets.spreadsheets.batchUpdate({
+            spreadsheetId: SPREADSHEET_ID,
+            requestBody: { requests: prepRequests },
+        });
+    }
+
+    // 5. Limpar valores anteriores e gravar todas as 5 abas em 1 batchUpdate
+    await sheets.spreadsheets.values.batchClear({
+        spreadsheetId: SPREADSHEET_ID,
+        requestBody: {
+            ranges: VALID_TABS.map((t) => `${t}!A1:E`),
+        },
+    });
+
+    await sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId: SPREADSHEET_ID,
+        requestBody: {
+            valueInputOption: 'RAW',
+            data: VALID_TABS.map((tab) => ({
+                range: `${tab}!A1:E${rowsByTab[tab].length + 1}`,
+                values: [
+                    ['Series', 'Figure', 'Imagem', 'id', 'Studio'],
+                    ...rowsByTab[tab],
+                ],
+            })),
+        },
+    });
+
+    // 6. Aplicar formatação condicional suave e dropdown de estúdios
+    if (postRequests.length > 0) {
+        await sheets.spreadsheets.batchUpdate({
+            spreadsheetId: SPREADSHEET_ID,
+            requestBody: { requests: postRequests },
+        });
+    }
+
+    const byTab: Record<string, number> = {};
+    let totalFigures = 0;
+    for (const tab of VALID_TABS) {
+        byTab[tab] = rowsByTab[tab].length;
+        totalFigures += rowsByTab[tab].length;
+    }
+
+    return {
+        success: true,
+        totalFigures,
+        byTab,
+        deletedEmptyTab,
+        unmergedCount,
+        durationMs: Date.now() - startMs,
+    };
 }

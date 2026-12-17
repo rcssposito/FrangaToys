@@ -12,6 +12,14 @@ export const dynamic = 'force-dynamic';
 
 
 
+function normalizeSearchText(v: string): string {
+    return (v || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim();
+}
+
 // LISTAR FIGURAS + METADADOS
 export async function GET(req: NextRequest) {
     try {
@@ -25,25 +33,44 @@ export async function GET(req: NextRequest) {
             .single();
 
         const { searchParams } = new URL(req.url);
-        const search = searchParams.get('search') || '';
+        const search = (searchParams.get('search') || '').trim();
         const categoria_id = searchParams.get('categoria_id');
         const studio_id = searchParams.get('studio_id');
-        const page = parseInt(searchParams.get('page') || '0');
-        const limit = parseInt(searchParams.get('limit') || '50');
+        const visibility = searchParams.get('visibility') || 'all';
+        const sort = searchParams.get('sort') || 'nome_asc';
+        const includeBundles = searchParams.get('include_bundles') === 'true';
+        const page = Math.max(0, parseInt(searchParams.get('page') || '0', 10) || 0);
+        const limit = Math.min(200, Math.max(1, parseInt(searchParams.get('limit') || '50', 10) || 50));
+
+        // Combinar parâmetro unificado `audit` (separado por vírgula) com flags legadas individuais
+        const auditSet = new Set<string>();
+        const auditParam = searchParams.get('audit');
+        if (auditParam) {
+            auditParam
+                .split(',')
+                .map(s => s.trim())
+                .filter(Boolean)
+                .forEach(s => auditSet.add(s));
+        }
+        for (const legacyKey of [
+            'sem_preco',
+            'sem_medidas',
+            'sem_foto',
+            'sem_estudio',
+            'campanha',
+            'tem_extras',
+            'pronta_entrega',
+            'pintura_real',
+        ]) {
+            if (searchParams.get(legacyKey) === 'true') {
+                auditSet.add(legacyKey);
+            }
+        }
 
         // Dynamically select join type based on filtering
         const shouldFilterCategory = categoria_id !== null && categoria_id !== undefined && categoria_id !== '';
         const seriesJoin = shouldFilterCategory ? 'series:series!inner' : 'series:series';
-        // Note: We need 'categorias' inside series to display category name even if not filtering
-        // But if filtering, we want !inner to ensure match.
         const categoryJoin = shouldFilterCategory ? 'categorias:categorias!inner' : 'categorias:categorias';
-        
-        const isCampanhaOnly = searchParams.get('campanha') === 'true';
-        const metaJoin = isCampanhaOnly ? 'figuras_meta!inner' : 'figuras_meta';
-        const isSemPreco = searchParams.get('sem_preco') === 'true';
-        const isSemFoto = searchParams.get('sem_foto') === 'true';
-        const isTemExtras = searchParams.get('tem_extras') === 'true';
-        const isProntaEntrega = searchParams.get('pronta_entrega') === 'true';
 
         const buildBaseQuery = () => {
             let q = supabase
@@ -56,6 +83,7 @@ export async function GET(req: NextRequest) {
         imagem_secundaria,
         fotos_extras,
         disponivel,
+        is_bundle,
         tem_extras,
         sinonimos,
         serie_id,
@@ -71,7 +99,7 @@ export async function GET(req: NextRequest) {
             nome, 
             ${categoryJoin} ( nome, id ) 
         ),
-        ${metaJoin} ( 
+        figuras_meta ( 
           altura_cm, 
           largura_cm, 
           profundidade_cm, 
@@ -92,54 +120,38 @@ export async function GET(req: NextRequest) {
             if (studio_id && studio_id !== '0') {
                 q = q.eq('studio_id', studio_id);
             }
-            if (search) {
-                q = q.ilike('nome', `%${search}%`);
+            if (visibility === 'visible') {
+                q = q.eq('disponivel', true);
+            } else if (visibility === 'hidden') {
+                q = q.eq('disponivel', false);
             }
-            if (isCampanhaOnly) {
-                q = q.or('is_campanha.eq.true,is_campanha_active.eq.true,preco_fixo_campanha.gt.0,desconto_campanha.gt.0', { foreignTable: 'figuras_meta' });
-            }
-            if (isTemExtras) {
+            if (auditSet.has('tem_extras')) {
                 q = q.eq('tem_extras', true);
             }
-            if (isProntaEntrega) {
+            if (auditSet.has('pronta_entrega')) {
                 q = q.eq('pronta_entrega', true);
             }
-            if (isSemFoto) {
-                q = q.or('imagem_url.is.null,imagem_url.eq.');
+            if (auditSet.has('pintura_real')) {
+                q = q.eq('tem_pintura_real', true);
             }
-            if (isSemPreco || isSemFoto) {
-                q = q.order('id', { ascending: false });
-            } else {
-                q = q.order('nome', { ascending: true });
-            }
+            q = q.order('id', { ascending: true });
             return q;
         };
 
-        // Se estamos buscando por 'falta preço' ou campanha completa (> 1000 itens),
-        // paginamos em blocos de 1000 para superar o limite max-rows=1000 do PostgREST/Supabase.
-        const dbLimit = (isSemPreco || isSemFoto) ? 5000 : limit;
-        const from = page * dbLimit;
-        let data: any[] = [];
+        // Paginar em blocos de 1000 para superar o limite max-rows=1000 do PostgREST/Supabase
+        const chunkSize = 1000;
+        const maxScan = 10000;
+        let currentOffset = 0;
+        const data: any[] = [];
 
-        if (dbLimit <= 1000) {
-            const to = from + dbLimit - 1;
-            const { data: batchData, error } = await buildBaseQuery().range(from, to);
+        while (currentOffset < maxScan) {
+            const batchEnd = currentOffset + chunkSize - 1;
+            const { data: batchData, error } = await buildBaseQuery().range(currentOffset, batchEnd);
             if (error) throw error;
-            data = batchData || [];
-        } else {
-            const chunkSize = 1000;
-            let currentOffset = from;
-            const targetEnd = from + dbLimit;
-
-            while (currentOffset < targetEnd) {
-                const batchEnd = Math.min(currentOffset + chunkSize - 1, targetEnd - 1);
-                const { data: batchData, error } = await buildBaseQuery().range(currentOffset, batchEnd);
-                if (error) throw error;
-                if (!batchData || batchData.length === 0) break;
-                data.push(...batchData);
-                if (batchData.length < chunkSize) break;
-                currentOffset += chunkSize;
-            }
+            if (!batchData || batchData.length === 0) break;
+            data.push(...batchData);
+            if (batchData.length < chunkSize) break;
+            currentOffset += chunkSize;
         }
 
         // Helper to extract category safely
@@ -177,6 +189,7 @@ export async function GET(req: NextRequest) {
                 imagem_secundaria: item.imagem_secundaria || null,
                 fotos_extras: Array.isArray(item.fotos_extras) ? item.fotos_extras : [],
                 disponivel: item.disponivel || false,
+                is_bundle: Boolean(item.is_bundle),
                 tem_extras: item.tem_extras || false,
                 tem_pintura_real: item.tem_pintura_real || false,
                 slug: item.slug || '',
@@ -201,17 +214,63 @@ export async function GET(req: NextRequest) {
             };
         });
 
-        if (isSemPreco) {
-            // Filtra as figuras que não têm peso de resina ou horas de impressão preenchidas
+        // Excluir bundles da aba de figuras individuais por padrão
+        if (!includeBundles) {
+            formatted = formatted.filter((f: any) => !f.is_bundle);
+        }
+
+        // Busca combinada em nome, série, #ID/SKU, sinônimos e estúdio
+        if (search) {
+            const normQuery = normalizeSearchText(search);
+            const idDigitsMatch = search.match(/^#?(\d+)$/);
+            const idDigits = idDigitsMatch ? idDigitsMatch[1] : null;
+
+            formatted = formatted.filter((f: any) => {
+                if (idDigits && String(f.id) === idDigits) return true;
+                const studioObj = Array.isArray(f.studios) ? f.studios[0] : f.studios;
+                const haystack = normalizeSearchText(
+                    `${f.nome || ''} ${f.serie || ''} ${f.codigo || ''} ${f.sinonimos || ''} ${studioObj?.nome || ''}`
+                );
+                return normQuery.length > 0 && haystack.includes(normQuery);
+            });
+        }
+
+        // Filtros combináveis (AND) de auditoria
+        if (auditSet.has('sem_preco')) {
             formatted = formatted.filter(
-                (f: any) => !f.resina_kg || Number(f.resina_kg) === 0 || !f.horas_impressao || Number(f.horas_impressao) === 0
+                (f: any) =>
+                    !f.is_bundle &&
+                    (!(Number(f.resina_kg) > 0) ||
+                        !(Number(f.horas_impressao) > 0) ||
+                        !(Number(f.horas_pintura) > 0))
             );
-            // Cap to 'limit' so the UI doesn't break if we fetched 1000 and 500 were missing price
-            formatted = formatted.slice(0, limit);
         }
-        if (isSemFoto) {
-            formatted = formatted.filter((f: any) => !f.imagem_url || String(f.imagem_url).trim() === '').slice(0, limit);
+        if (auditSet.has('sem_medidas')) {
+            formatted = formatted.filter(
+                (f: any) => !f.is_bundle && !(Number(f.altura_cm) > 0)
+            );
         }
+        if (auditSet.has('sem_foto')) {
+            formatted = formatted.filter(
+                (f: any) => !f.imagem_url || String(f.imagem_url).trim() === ''
+            );
+        }
+        if (auditSet.has('sem_estudio')) {
+            formatted = formatted.filter(
+                (f: any) => !f.studio_id || Number(f.studio_id) === 0
+            );
+        }
+        if (auditSet.has('campanha')) {
+            formatted = formatted.filter((f: any) =>
+                Boolean(
+                    f.is_campanha ||
+                        f.is_campanha_active ||
+                        Number(f.preco_fixo_campanha) > 0 ||
+                        Number(f.desconto_campanha) > 0
+                )
+            );
+        }
+
         // Aggregate sales for the current year to calculate popularity and gross faturamento
         try {
             const currentYear = new Date().getFullYear();
@@ -262,9 +321,28 @@ export async function GET(req: NextRequest) {
             console.error('Critical failure in figures BI aggregation:', biError);
         }
 
-        const nextCursor = data.length === dbLimit ? page + 1 : undefined;
+        // Ordenação final antes da paginação
+        formatted.sort((a: any, b: any) => {
+            if (sort === 'recentes') {
+                return Number(b.id) - Number(a.id);
+            }
+            if (sort === 'mais_vendidas') {
+                const diff = (Number(b.vendas_count) || 0) - (Number(a.vendas_count) || 0);
+                return diff !== 0 ? diff : String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR');
+            }
+            if (sort === 'encalhadas') {
+                const diff = (Number(a.vendas_count) || 0) - (Number(b.vendas_count) || 0);
+                return diff !== 0 ? diff : Number(b.id) - Number(a.id);
+            }
+            return String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR');
+        });
 
-        return NextResponse.json({ items: formatted, nextCursor });
+        const totalCount = formatted.length;
+        const startIdx = page * limit;
+        const paginated = formatted.slice(startIdx, startIdx + limit);
+        const nextCursor = startIdx + limit < totalCount ? page + 1 : undefined;
+
+        return NextResponse.json({ items: paginated, nextCursor, totalCount });
 
     } catch (error: any) {
         console.error('Error fetching figures:', error);

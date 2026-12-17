@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
 import {
     ShieldCheck,
     ShieldAlert,
@@ -18,7 +19,8 @@ import {
     Terminal,
     Clock,
     KeyRound,
-    Check
+    Check,
+    Store
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -99,9 +101,55 @@ interface SecretsRotationReport {
     items: SecretRotationItem[];
 }
 
+interface StorefrontHealthReport {
+    stats: {
+        totalCatalog: number;
+        visibleCount: number;
+        hiddenCount: number;
+        withHoverCount: number;
+        withGalleryCount: number;
+    };
+    counts: {
+        missingMeta: number;
+        visibleMissingMeta: number;
+        missingSynonyms: number;
+        missingStudio: number;
+        suspiciousUrls: number;
+        brokenR2Urls: number;
+    };
+    missingMeta: Array<{
+        id: number;
+        nome: string;
+        serie: string;
+        studio: string;
+        disponivel: boolean;
+        missingFields: string[];
+    }>;
+    missingSynonyms: Array<{
+        id: number;
+        nome: string;
+        slug: string;
+        disponivel: boolean;
+    }>;
+    missingStudio: Array<{
+        id: number;
+        nome: string;
+        serie: string;
+        disponivel: boolean;
+    }>;
+    suspiciousUrls: Array<{
+        id: number;
+        nome: string;
+        disponivel: boolean;
+        url: string;
+        reason: string;
+        r2Exists: boolean | null;
+    }>;
+}
+
 export default function HealthCheckPanel() {
     const [loadingAll, setLoadingAll] = useState(true);
-    const [loadingSection, setLoadingSection] = useState<'env' | 'ai' | 'cve' | 'secrets' | null>(null);
+    const [loadingSection, setLoadingSection] = useState<'env' | 'ai' | 'cve' | 'secrets' | 'storefront' | null>(null);
     const [runningAuditFix, setRunningAuditFix] = useState(false);
     const [runningNpmUpdate, setRunningNpmUpdate] = useState(false);
     const [auditFixOutput, setAuditFixOutput] = useState<string | null>(null);
@@ -113,8 +161,10 @@ export default function HealthCheckPanel() {
     const [aiModels, setAiModels] = useState<AiModelCheck[]>([]);
     const [auditReport, setAuditReport] = useState<AuditReport | null>(null);
     const [outdatedPackages, setOutdatedPackages] = useState<OutdatedPackage[]>([]);
+    const [storefrontHealth, setStorefrontHealth] = useState<StorefrontHealthReport | null>(null);
+    const [storefrontTab, setStorefrontTab] = useState<'meta' | 'urls' | 'synonyms' | 'studio'>('meta');
 
-    const fetchHealthData = useCallback(async (section: 'all' | 'env' | 'ai' | 'cve' | 'secrets' = 'all') => {
+    const fetchHealthData = useCallback(async (section: 'all' | 'env' | 'ai' | 'cve' | 'secrets' | 'storefront' = 'all') => {
         if (section === 'all') {
             setLoadingAll(true);
         } else {
@@ -127,6 +177,7 @@ export default function HealthCheckPanel() {
             if (!res.ok) throw new Error(data.error || 'Falha ao consultar Health Check');
 
             if (data.checkedAt) setCheckedAt(data.checkedAt);
+            if (section === 'all' || section === 'storefront') setStorefrontHealth(data.storefrontHealth || null);
             if (section === 'all' || section === 'env') setEnvChecks(data.envChecks || []);
             if (section === 'all' || section === 'secrets') setSecretsRotation(data.secretsRotation || null);
             if (section === 'all' || section === 'ai') setAiModels(data.aiModels || []);
@@ -245,6 +296,10 @@ export default function HealthCheckPanel() {
     const criticalOrHighVulns = (auditReport?.counts?.critical || 0) + (auditReport?.counts?.high || 0);
     const overdueSecrets = secretsRotation?.counts?.overdue || 0;
     const dueSoonSecrets = secretsRotation?.counts?.dueSoon || 0;
+    const storefrontIssuesCount =
+        (storefrontHealth?.counts?.visibleMissingMeta || 0) +
+        (storefrontHealth?.counts?.brokenR2Urls || 0) +
+        (storefrontHealth?.counts?.missingSynonyms || 0);
 
     const getSeverityBadge = (severity: string) => {
         switch (severity) {
@@ -275,11 +330,11 @@ export default function HealthCheckPanel() {
             <div className="bg-zinc-950/60 border border-zinc-900 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-center gap-3.5">
                     <div className={`w-11 h-11 rounded-2xl flex items-center justify-center border shadow-lg ${
-                        criticalOrHighVulns > 0 || overdueSecrets > 0
+                        criticalOrHighVulns > 0 || overdueSecrets > 0 || storefrontIssuesCount > 0
                             ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
                             : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
                     }`}>
-                        {criticalOrHighVulns > 0 || overdueSecrets > 0 ? (
+                        {criticalOrHighVulns > 0 || overdueSecrets > 0 || storefrontIssuesCount > 0 ? (
                             <ShieldAlert className="w-5 h-5" />
                         ) : (
                             <ShieldCheck className="w-5 h-5" />
@@ -311,6 +366,218 @@ export default function HealthCheckPanel() {
                     <RefreshCw className={`w-3.5 h-3.5 ${loadingAll ? 'animate-spin' : ''}`} />
                     {loadingAll ? 'Executando Diagnóstico...' : 'Rodar Diagnóstico Completo'}
                 </button>
+            </div>
+
+            {/* 0. SAÚDE DA VITRINE & CATÁLOGO */}
+            <div className="bg-zinc-950/60 border border-zinc-900 rounded-2xl p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                        <Store className="w-4 h-4 text-orange-500" />
+                        <h3 className="text-xs font-black uppercase tracking-wider text-zinc-300">
+                            Saúde da Vitrine & Catálogo
+                        </h3>
+                        {storefrontHealth && (
+                            <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400">
+                                {storefrontHealth.stats.totalCatalog} figuras • {storefrontHealth.stats.visibleCount} visíveis • {storefrontHealth.stats.withHoverCount} c/ hover • {storefrontHealth.stats.withGalleryCount} c/ galeria extra
+                            </span>
+                        )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                        <Link
+                            href="/admin/figures"
+                            className="py-1.5 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 text-xs font-bold flex items-center gap-1.5 transition-all"
+                        >
+                            <span>Abrir Catálogo</span>
+                            <ExternalLink className="w-3 h-3" />
+                        </Link>
+                        <button
+                            onClick={() => fetchHealthData('storefront')}
+                            disabled={loadingAll || loadingSection === 'storefront'}
+                            className="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 text-xs flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+                            title="Reescanear saúde da vitrine"
+                        >
+                            <RefreshCw className={`w-3.5 h-3.5 ${loadingSection === 'storefront' ? 'animate-spin text-orange-400' : ''}`} />
+                        </button>
+                    </div>
+                </div>
+
+                {loadingAll && !storefrontHealth ? (
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                        {[1, 2, 3, 4].map(n => (
+                            <div key={n} className="h-20 rounded-xl bg-zinc-900/40 border border-zinc-800/60 animate-pulse" />
+                        ))}
+                    </div>
+                ) : storefrontHealth && (
+                    <div className="space-y-4">
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                            {[
+                                {
+                                    key: 'meta' as const,
+                                    label: 'Sem Preço / Meta',
+                                    count: storefrontHealth.counts.missingMeta,
+                                    alert: storefrontHealth.counts.visibleMissingMeta > 0,
+                                    sub: storefrontHealth.counts.visibleMissingMeta > 0
+                                        ? `${storefrontHealth.counts.visibleMissingMeta} visível(is) sem preço!`
+                                        : 'Tudo visível precificado',
+                                },
+                                {
+                                    key: 'urls' as const,
+                                    label: 'URLs / R2 Quebrado',
+                                    count: storefrontHealth.counts.suspiciousUrls,
+                                    alert: storefrontHealth.counts.brokenR2Urls > 0,
+                                    sub: storefrontHealth.counts.brokenR2Urls > 0
+                                        ? `${storefrontHealth.counts.brokenR2Urls} ausente(s) no R2`
+                                        : 'Links R2 íntegros',
+                                },
+                                {
+                                    key: 'synonyms' as const,
+                                    label: 'Sem Sinônimos IA',
+                                    count: storefrontHealth.counts.missingSynonyms,
+                                    alert: storefrontHealth.counts.missingSynonyms > 0,
+                                    sub: storefrontHealth.counts.missingSynonyms > 0 ? 'Prejudica a busca' : '100% indexadas',
+                                },
+                                {
+                                    key: 'studio' as const,
+                                    label: 'Sem Estúdio',
+                                    count: storefrontHealth.counts.missingStudio,
+                                    alert: storefrontHealth.counts.missingStudio > 0,
+                                    sub: storefrontHealth.counts.missingStudio > 0 ? 'Sem vínculo comercial' : '100% vinculadas',
+                                },
+                            ].map((card) => (
+                                <button
+                                    key={card.key}
+                                    type="button"
+                                    onClick={() => setStorefrontTab(card.key)}
+                                    className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                                        storefrontTab === card.key
+                                            ? 'bg-zinc-900 border-orange-500/50'
+                                            : 'bg-zinc-900/40 border-zinc-800/80 hover:border-zinc-700'
+                                    }`}
+                                >
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                                            {card.label}
+                                        </span>
+                                        <span className={`text-sm font-mono font-black ${
+                                            card.alert ? 'text-rose-400' : card.count > 0 ? 'text-amber-400' : 'text-emerald-400'
+                                        }`}>
+                                            {card.count}
+                                        </span>
+                                    </div>
+                                    <p className={`text-[11px] font-mono mt-1 ${
+                                        card.alert ? 'text-rose-300' : 'text-zinc-500'
+                                    }`}>
+                                        {card.sub}
+                                    </p>
+                                </button>
+                            ))}
+                        </div>
+
+                        {/* Lista detalhada da aba selecionada */}
+                        <div className="rounded-xl bg-zinc-900/30 border border-zinc-800/80 p-3 space-y-2 max-h-64 overflow-y-auto custom-scrollbar">
+                            {storefrontTab === 'meta' && (
+                                storefrontHealth.missingMeta.length === 0 ? (
+                                    <p className="text-xs text-emerald-400 font-mono text-center py-3">
+                                        Nenhuma figura com preço/dimensões pendentes!
+                                    </p>
+                                ) : (
+                                    storefrontHealth.missingMeta.map(m => (
+                                        <div key={m.id} className="flex items-center justify-between gap-3 p-2 rounded-lg bg-zinc-950/70 border border-zinc-850 text-xs">
+                                            <div className="min-w-0">
+                                                <div className="flex items-center gap-2 flex-wrap">
+                                                    <span className="font-mono text-zinc-500">#{m.id}</span>
+                                                    <span className="font-bold text-zinc-100 truncate">{m.nome}</span>
+                                                    <span className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded border ${
+                                                        m.disponivel
+                                                            ? 'bg-rose-500/20 border-rose-500/40 text-rose-300'
+                                                            : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                                                    }`}>
+                                                        {m.disponivel ? 'Visível sem preço' : 'Rascunho'}
+                                                    </span>
+                                                </div>
+                                                <span className="text-[10px] font-mono text-zinc-500">
+                                                    Faltando: {m.missingFields.join(', ')} • {m.serie || 'Sem série'} • {m.studio || 'Sem studio'}
+                                                </span>
+                                            </div>
+                                            <Link
+                                                href="/admin/automation"
+                                                className="text-[11px] font-semibold text-orange-400 hover:text-orange-300 shrink-0"
+                                            >
+                                                Precificar ➔
+                                            </Link>
+                                        </div>
+                                    ))
+                                )
+                            )}
+
+                            {storefrontTab === 'urls' && (
+                                storefrontHealth.suspiciousUrls.length === 0 ? (
+                                    <p className="text-xs text-emerald-400 font-mono text-center py-3">
+                                        Todas as URLs de imagem estão limpas e com extensão válida!
+                                    </p>
+                                ) : (
+                                    storefrontHealth.suspiciousUrls.map(u => (
+                                        <div key={u.id} className="flex items-center justify-between gap-3 p-2 rounded-lg bg-zinc-950/70 border border-zinc-850 text-xs">
+                                            <div className="min-w-0">
+                                                <div className="flex items-center gap-2 flex-wrap">
+                                                    <span className="font-mono text-zinc-500">#{u.id}</span>
+                                                    <span className="font-bold text-zinc-100 truncate">{u.nome}</span>
+                                                    <span className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded border ${
+                                                        u.r2Exists === false
+                                                            ? 'bg-rose-500/20 border-rose-500/40 text-rose-300'
+                                                            : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                                                    }`}>
+                                                        {u.r2Exists === false ? 'Ausente no R2' : u.reason}
+                                                    </span>
+                                                </div>
+                                                <p className="text-[10px] font-mono text-zinc-500 truncate">{u.url || '(sem url)'}</p>
+                                            </div>
+                                        </div>
+                                    ))
+                                )
+                            )}
+
+                            {storefrontTab === 'synonyms' && (
+                                storefrontHealth.missingSynonyms.length === 0 ? (
+                                    <p className="text-xs text-emerald-400 font-mono text-center py-3">
+                                        100% das figuras possuem sinônimos de busca indexados!
+                                    </p>
+                                ) : (
+                                    storefrontHealth.missingSynonyms.map(s => (
+                                        <div key={s.id} className="flex items-center justify-between gap-3 p-2 rounded-lg bg-zinc-950/70 border border-zinc-850 text-xs">
+                                            <span className="font-mono text-zinc-200 truncate">
+                                                #{s.id} — {s.nome} ({s.slug || 'sem slug'})
+                                            </span>
+                                            <span className="text-[10px] font-mono text-zinc-500 shrink-0">
+                                                {s.disponivel ? 'Visível' : 'Oculta'}
+                                            </span>
+                                        </div>
+                                    ))
+                                )
+                            )}
+
+                            {storefrontTab === 'studio' && (
+                                storefrontHealth.missingStudio.length === 0 ? (
+                                    <p className="text-xs text-emerald-400 font-mono text-center py-3">
+                                        Todas as figuras possuem estúdio vinculado!
+                                    </p>
+                                ) : (
+                                    storefrontHealth.missingStudio.map(st => (
+                                        <div key={st.id} className="flex items-center justify-between gap-3 p-2 rounded-lg bg-zinc-950/70 border border-zinc-850 text-xs">
+                                            <span className="font-mono text-zinc-200 truncate">
+                                                #{st.id} — {st.nome} ({st.serie || 'Sem série'})
+                                            </span>
+                                            <span className="text-[10px] font-mono text-zinc-500 shrink-0">
+                                                {st.disponivel ? 'Visível' : 'Oculta'}
+                                            </span>
+                                        </div>
+                                    ))
+                                )
+                            )}
+                        </div>
+                    </div>
+                )}
             </div>
 
             {/* 1. CHECKLIST DE FERRAMENTAS & INTEGRAÇÕES DA ESTEIRA */}

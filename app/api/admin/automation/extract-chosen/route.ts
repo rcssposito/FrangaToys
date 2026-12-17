@@ -46,13 +46,13 @@ function applyFolderSelfContainedIcon(figureDir: string, sourceImagePath: string
     }
 }
 
-function optimizeCoverToWebpInPlace(figureDir: string, figureName: string, rawCoverPath: string): string {
-    const finalWebpPath = path.join(figureDir, `${figureName}.webp`);
-    const tempWebpPath = path.join(figureDir, `${figureName}.tmp.webp`);
+function optimizeAnyImageToWebp(figureDir: string, targetBaseName: string, rawImagePath: string): string {
+    const finalWebpPath = path.join(figureDir, `${targetBaseName}.webp`);
+    const tempWebpPath = path.join(figureDir, `${targetBaseName}.tmp.webp`);
 
     try {
         execSync(
-            `magick "${rawCoverPath}" -resize "2000x2000>" -quality 80 -define webp:lossless=false "${tempWebpPath}"`,
+            `magick "${rawImagePath}" -resize "2000x2000>" -quality 80 -define webp:lossless=false "${tempWebpPath}"`,
             { stdio: 'ignore' }
         );
 
@@ -60,7 +60,7 @@ function optimizeCoverToWebpInPlace(figureDir: string, figureName: string, rawCo
             const stats = fs.statSync(tempWebpPath);
             if (stats.size > 1024 * 1024) {
                 execSync(
-                    `magick "${rawCoverPath}" -resize "1920x1920>" -quality 60 -define webp:lossless=false "${tempWebpPath}"`,
+                    `magick "${rawImagePath}" -resize "1920x1920>" -quality 60 -define webp:lossless=false "${tempWebpPath}"`,
                     { stdio: 'ignore' }
                 );
             }
@@ -70,8 +70,8 @@ function optimizeCoverToWebpInPlace(figureDir: string, figureName: string, rawCo
             }
             fs.renameSync(tempWebpPath, finalWebpPath);
 
-            if (rawCoverPath.toLowerCase() !== finalWebpPath.toLowerCase() && fs.existsSync(rawCoverPath)) {
-                try { fs.unlinkSync(rawCoverPath); } catch {}
+            if (rawImagePath.toLowerCase() !== finalWebpPath.toLowerCase() && fs.existsSync(rawImagePath)) {
+                try { fs.unlinkSync(rawImagePath); } catch {}
             }
 
             return finalWebpPath;
@@ -80,10 +80,54 @@ function optimizeCoverToWebpInPlace(figureDir: string, figureName: string, rawCo
         if (fs.existsSync(tempWebpPath)) {
             try { fs.unlinkSync(tempWebpPath); } catch {}
         }
-        console.warn('Aviso ao converter para WebP na extração:', err);
+        console.warn(`Aviso ao converter ${targetBaseName} para WebP na extração:`, err);
     }
 
-    return rawCoverPath;
+    return rawImagePath;
+}
+
+function optimizeCoverToWebpInPlace(figureDir: string, figureName: string, rawCoverPath: string): string {
+    return optimizeAnyImageToWebp(figureDir, figureName, rawCoverPath);
+}
+
+function decodeExternalBase64Image(
+    dataUrlOrBase64: string,
+    fallbackExt = '.png'
+): { buffer: Buffer; ext: string } {
+    const match = dataUrlOrBase64.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,([\s\S]+)$/);
+    if (match) {
+        const mimeSub = match[1].toLowerCase();
+        let ext = fallbackExt;
+        if (mimeSub.includes('webp')) ext = '.webp';
+        else if (mimeSub.includes('jpeg') || mimeSub.includes('jpg')) ext = '.jpg';
+        else if (mimeSub.includes('png')) ext = '.png';
+        return { buffer: Buffer.from(match[2], 'base64'), ext };
+    }
+    const cleanExt = fallbackExt.startsWith('.') ? fallbackExt : `.${fallbackExt}`;
+    return { buffer: Buffer.from(dataUrlOrBase64, 'base64'), ext: cleanExt };
+}
+
+interface SelectedImageInput {
+    source: 'archive' | 'external';
+    innerPath?: string;
+    base64?: string;
+    ext?: string;
+}
+
+function escapeRegExp(str: string): string {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function cleanOldExtraGalleryImages(figureDir: string, figureName: string) {
+    try {
+        const pattern = new RegExp(`^${escapeRegExp(figureName)}_(\\d+)\\.(webp|jpg|jpeg|png)$`, 'i');
+        for (const f of fs.readdirSync(figureDir)) {
+            const m = f.match(pattern);
+            if (m && parseInt(m[1], 10) >= 2) {
+                try { fs.unlinkSync(path.join(figureDir, f)); } catch {}
+            }
+        }
+    } catch {}
 }
 
 export async function POST(req: NextRequest) {
@@ -91,19 +135,44 @@ export async function POST(req: NextRequest) {
         const body = await req.json();
         const {
             archivePath,
+            figureDir: directFigureDir,
             figureName,
             coverInnerPath,
-            hoverInnerPath
-        } = body;
+            hoverInnerPath,
+            externalImageBase64,
+            externalImageExt,
+            externalHoverBase64,
+            externalHoverExt,
+            selectedImages,
+        } = body as {
+            archivePath?: string;
+            figureDir?: string;
+            figureName?: string;
+            coverInnerPath?: string;
+            hoverInnerPath?: string;
+            externalImageBase64?: string;
+            externalImageExt?: string;
+            externalHoverBase64?: string;
+            externalHoverExt?: string;
+            selectedImages?: SelectedImageInput[];
+        };
 
-        if (!archivePath || !figureName || !coverInnerPath) {
+        const figureDir = directFigureDir || (archivePath ? path.dirname(archivePath) : '');
+        const hasGalleryArray = Array.isArray(selectedImages) && selectedImages.length > 0;
+
+        if (!figureDir || !figureName || (!hasGalleryArray && !coverInnerPath && !externalImageBase64)) {
             return NextResponse.json({ error: 'Parâmetros obrigatórios ausentes.' }, { status: 400 });
         }
 
-        const figureDir = path.dirname(archivePath);
+        if (!fs.existsSync(figureDir)) {
+            return NextResponse.json({ error: `Pasta da figura não encontrada: ${figureDir}` }, { status: 404 });
+        }
 
         // Função para extrair um arquivo do compactado para o destino (suporta múltiplos RARs na mesma pasta)
         const extractImageToFile = (rawInnerPath: string, destFile: string) => {
+            if (!archivePath) {
+                throw new Error('archivePath não informado para extrair imagem do compactado.');
+            }
             let targetArchive = archivePath;
             let innerPath = rawInnerPath;
             if (innerPath.startsWith('@ARCHIVE:') && innerPath.includes('||')) {
@@ -160,10 +229,65 @@ export async function POST(req: NextRequest) {
             }
         };
 
-        // 1. Extrai a Capa para a pasta da figura
-        const coverExt = path.extname(coverInnerPath).toLowerCase() || '.jpg';
-        const rawCoverPath = path.join(figureDir, `${figureName}${coverExt}`);
-        extractImageToFile(coverInnerPath, rawCoverPath);
+        // Fluxo multi-imagens ordenado (selectedImages: 0 = Capa, 1 = _2 Hover, 2+ = _3, _4... Galeria)
+        if (hasGalleryArray && selectedImages) {
+            cleanOldExtraGalleryImages(figureDir, figureName);
+
+            let finalCoverPath = '';
+            let finalHoverPath: string | null = null;
+            const extraExtracted: string[] = [];
+
+            for (let i = 0; i < selectedImages.length; i++) {
+                const item = selectedImages[i];
+                const targetBaseName = i === 0 ? figureName : `${figureName}_${i + 1}`;
+                let rawPath = '';
+
+                if (item.source === 'external' && item.base64) {
+                    const { buffer, ext } = decodeExternalBase64Image(item.base64, item.ext || '.png');
+                    rawPath = path.join(figureDir, `${targetBaseName}${ext}`);
+                    fs.writeFileSync(rawPath, buffer);
+                } else if (item.innerPath) {
+                    const ext = path.extname(item.innerPath).toLowerCase() || '.jpg';
+                    rawPath = path.join(figureDir, `${targetBaseName}${ext}`);
+                    extractImageToFile(item.innerPath, rawPath);
+                } else {
+                    continue;
+                }
+
+                const finalWebpPath = optimizeAnyImageToWebp(figureDir, targetBaseName, rawPath);
+
+                if (i === 0) {
+                    finalCoverPath = finalWebpPath;
+                    applyFolderSelfContainedIcon(figureDir, finalCoverPath);
+                } else if (i === 1) {
+                    finalHoverPath = finalWebpPath;
+                } else {
+                    extraExtracted.push(finalWebpPath);
+                }
+            }
+
+            return NextResponse.json({
+                success: true,
+                figureName,
+                coverExtracted: finalCoverPath,
+                hoverExtracted: finalHoverPath,
+                extraExtracted,
+                totalExtracted: (finalCoverPath ? 1 : 0) + (finalHoverPath ? 1 : 0) + extraExtracted.length,
+            });
+        }
+
+        // Fluxo legado (Capa + Hover opcional)
+        // 1. Extrai a Capa (ou grava a imagem externa enviada/colada) para a pasta da figura
+        let rawCoverPath = '';
+        if (externalImageBase64) {
+            const { buffer, ext } = decodeExternalBase64Image(externalImageBase64, externalImageExt || '.png');
+            rawCoverPath = path.join(figureDir, `${figureName}${ext}`);
+            fs.writeFileSync(rawCoverPath, buffer);
+        } else if (coverInnerPath) {
+            const coverExt = path.extname(coverInnerPath).toLowerCase() || '.jpg';
+            rawCoverPath = path.join(figureDir, `${figureName}${coverExt}`);
+            extractImageToFile(coverInnerPath, rawCoverPath);
+        }
 
         // 2. Já otimiza para .webp e aplica o folder.ico oculto IMEDIATAMENTE (antes do Windows Explorer cachear a pasta amarela!)
         const finalCoverPath = optimizeCoverToWebpInPlace(figureDir, figureName, rawCoverPath);
@@ -171,7 +295,11 @@ export async function POST(req: NextRequest) {
 
         // 3. Extrai o Hover (se houver) para a pasta da figura
         let finalHoverPath: string | null = null;
-        if (hoverInnerPath) {
+        if (externalHoverBase64) {
+            const { buffer, ext } = decodeExternalBase64Image(externalHoverBase64, externalHoverExt || '.png');
+            finalHoverPath = path.join(figureDir, `${figureName}_2${ext}`);
+            fs.writeFileSync(finalHoverPath, buffer);
+        } else if (hoverInnerPath) {
             const hoverExt = path.extname(hoverInnerPath).toLowerCase() || '.jpg';
             finalHoverPath = path.join(figureDir, `${figureName}_2${hoverExt}`);
             extractImageToFile(hoverInnerPath, finalHoverPath);
@@ -181,7 +309,9 @@ export async function POST(req: NextRequest) {
             success: true,
             figureName,
             coverExtracted: finalCoverPath,
-            hoverExtracted: finalHoverPath
+            hoverExtracted: finalHoverPath,
+            extraExtracted: [],
+            totalExtracted: (finalCoverPath ? 1 : 0) + (finalHoverPath ? 1 : 0),
         });
     } catch (error: any) {
         console.error('Erro ao extrair imagem escolhida:', error);
