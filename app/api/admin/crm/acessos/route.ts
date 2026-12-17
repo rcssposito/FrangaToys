@@ -84,9 +84,10 @@ export async function GET(req: Request) {
             return true;
         });
 
-        // 1. Coletar tokens de rastreio e slugs de figuras a resolver
+        // 1. Coletar tokens de rastreio e IDs/slugs de figuras a resolver
         const rastreioTokens: string[] = [];
-        const figuraSlugs: string[] = [];
+        const figuraSlugs = new Set<string>();
+        const figuraIds = new Set<number>();
 
         for (const log of logs) {
             const path = log.ultima_pagina || log.pathname || '';
@@ -95,10 +96,30 @@ export async function GET(req: Request) {
                 rastreioTokens.push(tokenMatch[2]);
             }
 
-            if (!log.figuras) {
-                const figMatch = path.match(/\/figura\/([a-zA-Z0-9-_]+)/);
-                if (figMatch && figMatch[1] && isNaN(Number(figMatch[1]))) {
-                    figuraSlugs.push(figMatch[1]);
+            if (Array.isArray(log.figuras_vistas)) {
+                for (const item of log.figuras_vistas) {
+                    const numId = Number(item?.id ?? item);
+                    if (Number.isInteger(numId) && numId > 0) {
+                        figuraIds.add(numId);
+                    }
+                }
+            }
+
+            const candidatePaths: string[] = Array.isArray(log.paginas_vistas) ? [...log.paginas_vistas] : [];
+            if (path && !candidatePaths.includes(path)) {
+                candidatePaths.push(path);
+            }
+
+            for (const p of candidatePaths) {
+                if (typeof p !== 'string') continue;
+                const figMatch = p.match(/\/figura\/([a-zA-Z0-9-_]+)/);
+                if (figMatch && figMatch[1]) {
+                    const numId = Number(figMatch[1]);
+                    if (Number.isInteger(numId) && numId > 0) {
+                        figuraIds.add(numId);
+                    } else if (isNaN(numId)) {
+                        figuraSlugs.add(figMatch[1]);
+                    }
                 }
             }
         }
@@ -128,13 +149,13 @@ export async function GET(req: Request) {
             }
         }
 
-        // 3. Buscar figuras por slug
+        // 3. Buscar figuras por slug e por ID
         const figurasBySlug: Record<string, any> = {};
-        if (figuraSlugs.length > 0) {
+        if (figuraSlugs.size > 0) {
             const { data: figs } = await supabase
                 .from('figuras')
                 .select('id, nome, imagem_url, slug')
-                .in('slug', figuraSlugs);
+                .in('slug', Array.from(figuraSlugs));
 
             if (figs) {
                 for (const f of figs) {
@@ -142,6 +163,18 @@ export async function GET(req: Request) {
                         figurasBySlug[f.slug] = f;
                     }
                 }
+            }
+        }
+
+        const figurasById: Record<number, { id: number; nome: string; imagem_url: string | null; slug?: string | null }> = {};
+        if (figuraIds.size > 0) {
+            const { data: figsById } = await supabase
+                .from('figuras')
+                .select('id, nome, imagem_url, slug')
+                .in('id', Array.from(figuraIds));
+
+            for (const f of figsById || []) {
+                figurasById[Number(f.id)] = f;
             }
         }
 
@@ -176,9 +209,64 @@ export async function GET(req: Request) {
 
             if (!log.figuras) {
                 const figMatch = path.match(/\/figura\/([a-zA-Z0-9-_]+)/);
-                if (figMatch && figMatch[1] && figurasBySlug[figMatch[1]]) {
-                    log.figuras = figurasBySlug[figMatch[1]];
+                if (figMatch && figMatch[1]) {
+                    const numId = Number(figMatch[1]);
+                    if (Number.isInteger(numId) && figurasById[numId]) {
+                        log.figuras = figurasById[numId];
+                    } else if (figurasBySlug[figMatch[1]]) {
+                        log.figuras = figurasBySlug[figMatch[1]];
+                    }
                 }
+            }
+
+            // Montar lista completa e deduplicada de figuras visualizadas na sessão
+            const figurasDetalhes: Array<{ id: number; nome: string; imagem_url: string | null; visualizado_em: string | null }> = [];
+            const seenFiguraIds = new Set<number>();
+
+            const pushFigura = (fig: { id: number; nome: string; imagem_url?: string | null } | null | undefined, visualizadoEm: string | null = null) => {
+                if (!fig || !fig.id) return;
+                const idNum = Number(fig.id);
+                if (seenFiguraIds.has(idNum)) return;
+                seenFiguraIds.add(idNum);
+                figurasDetalhes.push({
+                    id: idNum,
+                    nome: fig.nome,
+                    imagem_url: fig.imagem_url || null,
+                    visualizado_em: visualizadoEm,
+                });
+            };
+
+            if (Array.isArray(log.figuras_vistas)) {
+                for (const item of log.figuras_vistas) {
+                    const numId = Number(item?.id ?? item);
+                    if (Number.isInteger(numId) && figurasById[numId]) {
+                        pushFigura(figurasById[numId], item?.visualizado_em || null);
+                    }
+                }
+            }
+
+            if (Array.isArray(log.paginas_vistas)) {
+                for (const p of log.paginas_vistas) {
+                    if (typeof p !== 'string') continue;
+                    const figMatch = p.match(/\/figura\/([a-zA-Z0-9-_]+)/);
+                    if (!figMatch || !figMatch[1]) continue;
+                    const numId = Number(figMatch[1]);
+                    if (Number.isInteger(numId) && figurasById[numId]) {
+                        pushFigura(figurasById[numId], null);
+                    } else if (figurasBySlug[figMatch[1]]) {
+                        pushFigura(figurasBySlug[figMatch[1]], null);
+                    }
+                }
+            }
+
+            if (log.figuras) {
+                const f = Array.isArray(log.figuras) ? log.figuras[0] : log.figuras;
+                pushFigura(f, null);
+            }
+
+            log.figuras_detalhes = figurasDetalhes;
+            if (!log.figuras && figurasDetalhes.length > 0) {
+                log.figuras = figurasDetalhes[figurasDetalhes.length - 1];
             }
         }
 

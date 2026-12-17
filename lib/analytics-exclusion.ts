@@ -21,6 +21,7 @@ export const DEFAULT_ADMIN_VISITOR_IDS = [
     'vis_42c4cxk8',
     'vis_iba91qwd',
     'vis_n16fi0qx',
+    'vis_hmg7solk', // Celular Rodrigo (Claro Wi-Fi / 4G-5G)
 ];
 
 /**

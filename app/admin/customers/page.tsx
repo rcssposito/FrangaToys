@@ -193,6 +193,13 @@ export function CustomersView({ forcedMode }: { forcedMode?: 'clientes' | 'caden
 
         const groups: GroupItem[] = [];
 
+        const extractLogFigures = (log: any): any[] => {
+            if (Array.isArray(log.figuras_detalhes) && log.figuras_detalhes.length > 0) {
+                return log.figuras_detalhes;
+            }
+            return log.figuras ? [log.figuras] : [];
+        };
+
         for (const log of telemetriaLogs) {
             let matchedIndex = -1;
             for (let i = 0; i < groups.length; i++) {
@@ -232,7 +239,7 @@ export function CustomersView({ forcedMode }: { forcedMode?: 'clientes' | 'caden
                     clienteNome: log.clientes?.nome || log.email,
                     clienteId: log.cliente_id,
                     pedidoInfo: log.pedido_info,
-                    figuras: log.figuras ? [log.figuras] : [],
+                    figuras: extractLogFigures(log),
                     totalDuracao: Number(log.duracao_total_segundos || log.duracao_segundos) || 0,
                     totalPaginas: Number(log.total_paginas) || 1,
                     ultimoAcesso: log.ultimo_acesso_em || log.created_at,
@@ -256,8 +263,10 @@ export function CustomersView({ forcedMode }: { forcedMode?: 'clientes' | 'caden
                 if (!g.pedidoInfo && log.pedido_info) {
                     g.pedidoInfo = log.pedido_info;
                 }
-                if (log.figuras && !g.figuras.some(f => f.id === log.figuras.id)) {
-                    g.figuras.push(log.figuras);
+                for (const fig of extractLogFigures(log)) {
+                    if (fig && !g.figuras.some(f => Number(f.id) === Number(fig.id))) {
+                        g.figuras.push(fig);
+                    }
                 }
                 g.totalDuracao += (Number(log.duracao_total_segundos || log.duracao_segundos) || 0);
                 g.totalPaginas += (Number(log.total_paginas) || 1);
@@ -1983,13 +1992,14 @@ export function CustomersView({ forcedMode }: { forcedMode?: 'clientes' | 'caden
 
                                                 const ipDisplay = group.ips.size > 0 ? Array.from(group.ips)[0] : '';
                                                 const hasMultipleSessions = group.sessoes.length > 1;
+                                                const canExpand = hasMultipleSessions || group.figuras.length > 3;
 
                                                 return (
                                                     <Fragment key={group.id}>
                                                         <tr 
-                                                            onClick={() => hasMultipleSessions && toggleGroupExpand(group.id)}
+                                                            onClick={() => canExpand && toggleGroupExpand(group.id)}
                                                             className={`group transition-colors ${
-                                                                hasMultipleSessions ? 'cursor-pointer hover:bg-zinc-800/40' : 'hover:bg-zinc-800/20'
+                                                                canExpand ? 'cursor-pointer hover:bg-zinc-800/40' : 'hover:bg-zinc-800/20'
                                                             } ${isExpanded ? 'bg-orange-500/5' : ''}`}
                                                         >
                                                             {/* Horário */}
@@ -2115,9 +2125,17 @@ export function CustomersView({ forcedMode }: { forcedMode?: 'clientes' | 'caden
                                                                                 </a>
                                                                             ))}
                                                                             {group.figuras.length > 3 && (
-                                                                                <span className="text-[10px] font-black text-zinc-500">
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={(e) => {
+                                                                                        e.stopPropagation();
+                                                                                        toggleGroupExpand(group.id);
+                                                                                    }}
+                                                                                    title="Clique para ver todas as peças visualizadas"
+                                                                                    className="text-[10px] font-black text-orange-400 hover:text-orange-300 bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/30 px-1.5 py-0.5 rounded-md cursor-pointer transition-colors"
+                                                                                >
                                                                                     +{group.figuras.length - 3}
-                                                                                </span>
+                                                                                </button>
                                                                             )}
                                                                         </div>
                                                                     )}
@@ -2127,16 +2145,20 @@ export function CustomersView({ forcedMode }: { forcedMode?: 'clientes' | 'caden
                                                             {/* Origem & Sessões */}
                                                             <td className="px-6 py-4">
                                                                 <div className="flex flex-col gap-1">
-                                                                    {hasMultipleSessions ? (
+                                                                    {canExpand ? (
                                                                         <button
                                                                             onClick={(e) => {
                                                                                 e.stopPropagation();
                                                                                 toggleGroupExpand(group.id);
                                                                             }}
-                                                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/30 text-orange-400 text-[11px] font-black transition-all w-fit"
+                                                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/30 text-orange-400 text-[11px] font-black transition-all w-fit cursor-pointer"
                                                                         >
                                                                             <Link2 size={12} />
-                                                                            <span>Ver Jornada ({group.sessoes.length})</span>
+                                                                            <span>
+                                                                                {hasMultipleSessions
+                                                                                    ? `Ver Jornada (${group.sessoes.length})`
+                                                                                    : `Ver Peças (${group.figuras.length})`}
+                                                                            </span>
                                                                             {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
                                                                         </button>
                                                                     ) : (
@@ -2156,7 +2178,7 @@ export function CustomersView({ forcedMode }: { forcedMode?: 'clientes' | 'caden
                                                                     <span className="text-xs font-mono font-bold text-zinc-300">
                                                                         {timeFormatted}
                                                                     </span>
-                                                                    {hasMultipleSessions && (
+                                                                    {canExpand && (
                                                                         <span className="text-[10px] text-orange-400/80 font-bold flex items-center gap-0.5 mt-0.5">
                                                                             {isExpanded ? 'Recolher' : 'Expandir'} {isExpanded ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
                                                                         </span>
@@ -2179,12 +2201,46 @@ export function CustomersView({ forcedMode }: { forcedMode?: 'clientes' | 'caden
                                                                             </span>
                                                                         </div>
 
+                                                                        {group.figuras.length > 0 && (
+                                                                            <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-xl p-3 space-y-2">
+                                                                                <span className="text-[10px] font-black uppercase tracking-wider text-zinc-400 block">
+                                                                                    Todas as peças visualizadas ({group.figuras.length})
+                                                                                </span>
+                                                                                <div className="flex items-center gap-2 flex-wrap">
+                                                                                    {group.figuras.map((fig) => (
+                                                                                        <a
+                                                                                            key={fig.id}
+                                                                                            href={`/figura/${fig.id}`}
+                                                                                            target="_blank"
+                                                                                            rel="noopener noreferrer"
+                                                                                            className="flex items-center gap-2 px-2 py-1 rounded-lg bg-zinc-800/80 hover:bg-zinc-700/80 border border-zinc-700 transition-colors group/allfig"
+                                                                                        >
+                                                                                            {fig.imagem_url && (
+                                                                                                <img
+                                                                                                    src={fig.imagem_url}
+                                                                                                    alt={fig.nome}
+                                                                                                    className="w-6 h-6 rounded object-cover border border-zinc-600 bg-zinc-900 shrink-0"
+                                                                                                />
+                                                                                            )}
+                                                                                            <span className="text-xs font-bold text-zinc-200 group-hover/allfig:text-orange-400">
+                                                                                                {fig.nome}
+                                                                                            </span>
+                                                                                            <ExternalLink size={10} className="text-zinc-500 group-hover/allfig:text-orange-400 shrink-0" />
+                                                                                        </a>
+                                                                                    ))}
+                                                                                </div>
+                                                                            </div>
+                                                                        )}
+
                                                                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                                                                             {group.sessoes.map((sessao, sIdx) => {
                                                                                 const sTime = sessao.ultimo_acesso_em || sessao.created_at;
                                                                                 const sSec = sessao.duracao_total_segundos || sessao.duracao_segundos || 0;
                                                                                 const sMin = Math.floor(sSec / 60);
                                                                                 const sDuration = sMin > 0 ? `${sMin}m ${sSec % 60}s` : (sSec > 0 ? `${sSec}s` : '< 5s');
+                                                                                const sessionFigs = Array.isArray(sessao.figuras_detalhes) && sessao.figuras_detalhes.length > 0
+                                                                                    ? sessao.figuras_detalhes
+                                                                                    : (sessao.figuras ? [sessao.figuras] : []);
 
                                                                                 return (
                                                                                     <div key={sessao.id || sIdx} className="bg-zinc-900/90 border border-zinc-800 rounded-xl p-3 space-y-2">
@@ -2227,18 +2283,33 @@ export function CustomersView({ forcedMode }: { forcedMode?: 'clientes' | 'caden
                                                                                                 </div>
                                                                                             )}
 
-                                                                                            {sessao.figuras && (
-                                                                                                <div className="flex items-center gap-1.5 mt-1">
-                                                                                                    {sessao.figuras.imagem_url && (
-                                                                                                        <img 
-                                                                                                            src={sessao.figuras.imagem_url} 
-                                                                                                            alt={sessao.figuras.nome} 
-                                                                                                            className="w-4 h-4 rounded object-cover border border-zinc-700 shrink-0" 
-                                                                                                        />
-                                                                                                    )}
-                                                                                                    <span className="text-[11px] font-bold text-orange-400 truncate max-w-[180px]">
-                                                                                                        {sessao.figuras.nome}
-                                                                                                    </span>
+                                                                                            {sessionFigs.length > 0 && (
+                                                                                                <div className="flex flex-col gap-1 mt-1.5">
+                                                                                                    {sessionFigs.map((fig: any) => (
+                                                                                                        <a
+                                                                                                            key={fig.id}
+                                                                                                            href={`/figura/${fig.id}`}
+                                                                                                            target="_blank"
+                                                                                                            rel="noopener noreferrer"
+                                                                                                            className="flex items-center gap-1.5 hover:opacity-85 transition-opacity group/sfig w-fit"
+                                                                                                        >
+                                                                                                            {fig.imagem_url && (
+                                                                                                                <img 
+                                                                                                                    src={fig.imagem_url} 
+                                                                                                                    alt={fig.nome} 
+                                                                                                                    className="w-4 h-4 rounded object-cover border border-zinc-700 shrink-0" 
+                                                                                                                />
+                                                                                                            )}
+                                                                                                            <span className="text-[11px] font-bold text-orange-400 group-hover/sfig:underline truncate max-w-[170px]">
+                                                                                                                {fig.nome}
+                                                                                                            </span>
+                                                                                                            {fig.visualizado_em && (
+                                                                                                                <span className="text-[9px] font-mono text-zinc-500">
+                                                                                                                    {new Date(fig.visualizado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                                                                                                                </span>
+                                                                                                            )}
+                                                                                                        </a>
+                                                                                                    ))}
                                                                                                 </div>
                                                                                             )}
                                                                                         </div>
@@ -2394,28 +2465,39 @@ export function CustomersView({ forcedMode }: { forcedMode?: 'clientes' | 'caden
                                                                     </a>
                                                                 )}
 
-                                                                {/* Figura associada */}
-                                                                {log.figuras && (
-                                                                    <a
-                                                                        href={log.figura_id ? `/figura/${log.figura_id}` : (log.figuras.id ? `/figura/${log.figuras.id}` : '#')}
-                                                                        target="_blank"
-                                                                        rel="noopener noreferrer"
-                                                                        className="flex items-center gap-2 mt-0.5 hover:opacity-85 transition-opacity group cursor-pointer w-fit"
-                                                                        title={`Ver detalhes de ${log.figuras.nome}`}
-                                                                    >
-                                                                        {log.figuras.imagem_url && (
-                                                                            <img 
-                                                                                src={log.figuras.imagem_url} 
-                                                                                alt={log.figuras.nome} 
-                                                                                className="w-6 h-6 rounded-lg object-cover border border-zinc-700 bg-zinc-800 shrink-0 group-hover:border-orange-500/50 transition-colors shadow-sm" 
-                                                                            />
-                                                                        )}
-                                                                        <span className="text-[11px] font-bold text-orange-400 group-hover:underline truncate max-w-[200px] flex items-center gap-1">
-                                                                            {log.figuras.nome}
-                                                                            <ExternalLink size={9} className="opacity-60 group-hover:opacity-100 shrink-0" />
-                                                                        </span>
-                                                                    </a>
-                                                                )}
+                                                                {/* Figuras visualizadas na sessão */}
+                                                                {(() => {
+                                                                    const logFigs = Array.isArray(log.figuras_detalhes) && log.figuras_detalhes.length > 0
+                                                                        ? log.figuras_detalhes
+                                                                        : (log.figuras ? [log.figuras] : []);
+                                                                    if (logFigs.length === 0) return null;
+                                                                    return (
+                                                                        <div className="flex flex-wrap gap-1.5 mt-0.5">
+                                                                            {logFigs.map((fig: any) => (
+                                                                                <a
+                                                                                    key={fig.id}
+                                                                                    href={`/figura/${fig.id}`}
+                                                                                    target="_blank"
+                                                                                    rel="noopener noreferrer"
+                                                                                    className="flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-zinc-800/80 hover:bg-zinc-700/80 border border-zinc-700 transition-colors group cursor-pointer w-fit"
+                                                                                    title={`Ver detalhes de ${fig.nome}`}
+                                                                                >
+                                                                                    {fig.imagem_url && (
+                                                                                        <img 
+                                                                                            src={fig.imagem_url} 
+                                                                                            alt={fig.nome} 
+                                                                                            className="w-5 h-5 rounded object-cover border border-zinc-700 bg-zinc-800 shrink-0 group-hover:border-orange-500/50 transition-colors shadow-sm" 
+                                                                                        />
+                                                                                    )}
+                                                                                    <span className="text-[11px] font-bold text-orange-400 group-hover:underline truncate max-w-[160px] flex items-center gap-1">
+                                                                                        {fig.nome}
+                                                                                        <ExternalLink size={9} className="opacity-60 group-hover:opacity-100 shrink-0" />
+                                                                                    </span>
+                                                                                </a>
+                                                                            ))}
+                                                                        </div>
+                                                                    );
+                                                                })()}
                                                             </div>
                                                         </td>
 

@@ -145,6 +145,21 @@ export async function POST(req: NextRequest) {
             }
         }
 
+        // 3.3 Se ainda não identificou o cliente nesta requisição, herdar de sessões anteriores do mesmo visitor_id
+        if (!resolvedClienteId && safeVisitorId) {
+            const { data: prevIdentified } = await supabase
+                .from('crm_acessos_beacon')
+                .select('cliente_id')
+                .eq('visitor_id', safeVisitorId)
+                .not('cliente_id', 'is', null)
+                .order('ultimo_acesso_em', { ascending: false })
+                .limit(1)
+                .maybeSingle();
+            if (prevIdentified?.cliente_id) {
+                resolvedClienteId = prevIdentified.cliente_id;
+            }
+        }
+
         // 4. Buscar se já existe uma sessão aberta hoje para este visitorId
         const { data: existingSession, error: findError } = await supabase
             .from('crm_acessos_beacon')
