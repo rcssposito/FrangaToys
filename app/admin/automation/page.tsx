@@ -441,27 +441,88 @@ function AutomationPageContent() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ items: selected })
             });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || 'Erro ao publicar figuras');
-
-            (data.results || []).forEach((r: any) => {
-                if (r.success) {
-                    addLog(`[OK] Publicado #${r.id}: ${r.figureName} ➔ ${r.imagem_url}`);
-                } else {
-                    addLog(`[FALHA] ${r.figureName}: ${r.error}`);
+            if (!res.ok) {
+                const errText = await res.text();
+                let errMsg = 'Erro ao publicar figuras';
+                try {
+                    const errJson = JSON.parse(errText);
+                    if (errJson?.error) errMsg = errJson.error;
+                } catch {
+                    if (errText) errMsg = errText;
                 }
-            });
-
-            if (data.synonymsGenerated > 0) {
-                addLog(`[OK] Sinônimos IA gerados em lote para ${data.synonymsGenerated} figura(s).`);
-            }
-            if (data.sheetMirror?.success) {
-                addLog(`[OK] Planilha espelhada (${data.sheetMirror.totalFigures} figuras em ${data.sheetMirror.durationMs}ms).`);
-            } else if (data.sheetMirror?.error) {
-                addLog(`[FALHA] Espelho Sheets: ${data.sheetMirror.error}`);
+                throw new Error(errMsg);
             }
 
-            toast.success(`${data.publishedCount} figura(s) publicada(s) com sucesso!`);
+            let finalData: any = null;
+            const contentType = res.headers.get('content-type') || '';
+
+            if (contentType.includes('text/event-stream') && res.body) {
+                const reader = res.body.getReader();
+                const decoder = new TextDecoder('utf-8');
+                let buffer = '';
+
+                const processEventBlock = (block: string) => {
+                    const dataLines = block
+                        .split('\n')
+                        .map((l) => l.trim())
+                        .filter((l) => l.startsWith('data:'));
+                    for (const line of dataLines) {
+                        const rawJson = line.slice(5).trim();
+                        if (!rawJson) continue;
+                        let evt: any;
+                        try {
+                            evt = JSON.parse(rawJson);
+                        } catch {
+                            continue;
+                        }
+                        if (evt.type === 'log' && evt.message) {
+                            addLog(evt.message);
+                        } else if (evt.type === 'done') {
+                            finalData = evt;
+                        } else if (evt.type === 'error') {
+                            throw new Error(evt.error || 'Erro ao publicar figuras');
+                        }
+                    }
+                };
+
+                while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    buffer += decoder.decode(value, { stream: true });
+                    const parts = buffer.split('\n\n');
+                    buffer = parts.pop() || '';
+                    for (const part of parts) {
+                        processEventBlock(part);
+                    }
+                }
+
+                buffer += decoder.decode();
+                if (buffer.trim()) {
+                    processEventBlock(buffer);
+                }
+            } else {
+                const data = await res.json();
+                finalData = data;
+
+                (data.results || []).forEach((r: any) => {
+                    if (r.success) {
+                        addLog(`[OK] Publicado #${r.id}: ${r.figureName} ➔ ${r.imagem_url}`);
+                    } else {
+                        addLog(`[FALHA] ${r.figureName}: ${r.error}`);
+                    }
+                });
+
+                if (data.synonymsGenerated > 0) {
+                    addLog(`[OK] Sinônimos IA gerados em lote para ${data.synonymsGenerated} figura(s).`);
+                }
+                if (data.sheetMirror?.success) {
+                    addLog(`[OK] Planilha espelhada (${data.sheetMirror.totalFigures} figuras em ${data.sheetMirror.durationMs}ms).`);
+                } else if (data.sheetMirror?.error) {
+                    addLog(`[FALHA] Espelho Sheets: ${data.sheetMirror.error}`);
+                }
+            }
+
+            toast.success(`${finalData?.publishedCount ?? 0} figura(s) publicada(s) com sucesso!`);
             await fetchPendingPublish();
             setPricingRefreshSignal(prev => prev + 1);
         } catch (err: any) {

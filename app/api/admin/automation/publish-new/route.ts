@@ -76,7 +76,7 @@ function readImageBufferAsWebpIfPossible(filePath: string): { buffer: Buffer; ex
         execFileSync(
             'magick',
             [filePath, '-resize', '2000x2000>', '-quality', '85', '-define', 'webp:lossless=false', tempWebp],
-            { stdio: 'ignore', timeout: 15000 }
+            { stdio: 'ignore', timeout: 15000, windowsHide: true }
         );
         if (fs.existsSync(tempWebp)) {
             const converted = fs.readFileSync(tempWebp);
@@ -389,285 +389,388 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: 'Nenhum item selecionado para publicar.' }, { status: 400 });
         }
 
-        // 1. Pré-carregar tabelas de referência em memória (sem queries N+1)
-        const [{ data: catsData }, { data: seriesData }, { data: studiosData }] = await Promise.all([
-            supabase.from('categorias').select('id, nome'),
-            supabase.from('series').select('id, nome, categoria_id'),
-            supabase.from('studios').select('id, nome, merchant'),
-        ]);
-
-        const existingSlugs = new Set<string>();
-        const existingNamesMap = new Map<string, number>();
-        let from = 0;
-        while (true) {
-            const { data } = await supabase
-                .from('figuras')
-                .select('id, nome, slug')
-                .order('id', { ascending: true })
-                .range(from, from + 999);
-            if (!data || data.length === 0) break;
-            for (const f of data) {
-                if (f.slug) existingSlugs.add(String(f.slug).toLowerCase());
-                if (f.nome) existingNamesMap.set(String(f.nome).trim().toLowerCase(), Number(f.id));
-            }
-            if (data.length < 1000) break;
-            from += 1000;
-        }
-
-        const categoryMap = new Map<string, number>();
-        for (const c of catsData || []) {
-            if (c.nome) categoryMap.set(String(c.nome).trim().toLowerCase(), Number(c.id));
-        }
-
-        const seriesMap = new Map<string, { id: number; categoria_id: number }>();
-        for (const s of seriesData || []) {
-            if (s.nome) seriesMap.set(String(s.nome).trim().toLowerCase(), { id: Number(s.id), categoria_id: Number(s.categoria_id) });
-        }
-
-        const studioMap = new Map<string, { id: number; merchant: boolean }>();
-        for (const st of studiosData || []) {
-            if (st.nome) studioMap.set(String(st.nome).trim().toLowerCase(), { id: Number(st.id), merchant: Boolean(st.merchant) });
-        }
-
-        const getOrCreateCategoriaId = async (catName: string): Promise<number> => {
-            const key = catName.trim().toLowerCase();
-            if (categoryMap.has(key)) return categoryMap.get(key)!;
-            const { data: inserted, error } = await supabase
-                .from('categorias')
-                .insert([{ nome: catName.trim() }])
-                .select('id')
-                .single();
-            if (error || !inserted) throw new Error(`Erro ao criar categoria ${catName}: ${error?.message}`);
-            const id = Number(inserted.id);
-            categoryMap.set(key, id);
-            return id;
-        };
-
-        const getOrUpdateSerieId = async (serieName: string, categoriaId: number): Promise<number> => {
-            const cleanSerie = serieName.trim();
-            const key = cleanSerie.toLowerCase();
-            const existing = seriesMap.get(key);
-            if (existing) {
-                if (existing.categoria_id !== categoriaId) {
-                    await supabase.from('series').update({ categoria_id: categoriaId }).eq('id', existing.id);
-                    existing.categoria_id = categoriaId;
-                }
-                return existing.id;
-            }
-            const { data: inserted, error } = await supabase
-                .from('series')
-                .insert([{ nome: cleanSerie, categoria_id: categoriaId }])
-                .select('id')
-                .single();
-            if (error || !inserted) throw new Error(`Erro ao criar série ${cleanSerie}: ${error?.message}`);
-            const id = Number(inserted.id);
-            seriesMap.set(key, { id, categoria_id: categoriaId });
-            return id;
-        };
-
-        const getOrCreateStudio = async (studioName: string): Promise<{ id: number | null; merchant: boolean }> => {
-            const cleanStudio = (studioName || '').trim();
-            if (!cleanStudio) return { id: null, merchant: false };
-            const key = cleanStudio.toLowerCase();
-            if (studioMap.has(key)) return studioMap.get(key)!;
-            const { data: inserted, error } = await supabase
-                .from('studios')
-                .insert([{ nome: cleanStudio, merchant: false }])
-                .select('id, merchant')
-                .single();
-            if (error || !inserted) throw new Error(`Erro ao criar estúdio ${cleanStudio}: ${error?.message}`);
-            const info = { id: Number(inserted.id), merchant: Boolean(inserted.merchant) };
-            studioMap.set(key, info);
-            return info;
-        };
-
-        const makeUniqueSlug = (figureName: string): string => {
-            const base = generateCleanSlug(figureName) || `figura-${Date.now()}`;
-            let candidate = base;
-            let suffix = 2;
-            while (existingSlugs.has(candidate)) {
-                candidate = `${base}-${suffix}`;
-                suffix += 1;
-            }
-            existingSlugs.add(candidate);
-            return candidate;
-        };
-
-        const published: Array<{ id: number; nome: string; slug: string; imagem_url: string }> = [];
-        const results: Array<{ figureName: string; success: boolean; id?: number; imagem_url?: string; error?: string }> = [];
-
-        for (const item of items) {
-            try {
-                const figureName = item.figureName.trim();
-                const category = VALID_CATEGORIES.find((c) => c.toLowerCase() === item.category.trim().toLowerCase()) || 'Random';
-                const serieName = (item.serie || '').trim() || (figureName.includes(' - ') ? figureName.split(' - ', 1)[0].trim() : category);
-
-                if (existingNamesMap.has(figureName.toLowerCase())) {
-                    results.push({ figureName, success: false, error: 'Figura já existe no banco de dados.' });
-                    continue;
-                }
-
-                const coverPath = path.join(item.folderPath, item.coverFile);
-                if (!fs.existsSync(coverPath)) {
-                    results.push({ figureName, success: false, error: `Arquivo de capa não encontrado: ${item.coverFile}` });
-                    continue;
-                }
-
-                // 1. Upload da capa (convertendo para WebP se necessário) no R2 com nome sanitizado
-                const { buffer, ext, contentType } = readImageBufferAsWebpIfPossible(coverPath);
-                const cleanBase = toCleanFileName(figureName);
-                const r2Folder = category.toLowerCase();
-                const r2Result = await uploadToR2(buffer, r2Folder, `${cleanBase}${ext}`, contentType);
-
-                // Upload opcional da imagem _2 de hover
-                let imagemSecundariaUrl: string | null = null;
-                if (item.hoverFile) {
-                    const hoverPath = path.join(item.folderPath, item.hoverFile);
-                    if (fs.existsSync(hoverPath)) {
-                        const hoverData = readImageBufferAsWebpIfPossible(hoverPath);
-                        const hoverRes = await uploadToR2(hoverData.buffer, r2Folder, `${cleanBase}_2${hoverData.ext}`, hoverData.contentType);
-                        imagemSecundariaUrl = hoverRes.url;
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+            async start(controller) {
+                const send = (payload: Record<string, any>) => {
+                    try {
+                        controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+                    } catch {
+                        // Stream fechada pelo cliente
                     }
-                }
+                };
 
-                // Upload opcional das fotos extras da galeria (_3, _4, _5...)
-                const fotosExtrasUrls: string[] = [];
-                if (Array.isArray(item.extraFiles) && item.extraFiles.length > 0) {
-                    for (let idx = 0; idx < item.extraFiles.length; idx++) {
-                        const extraName = item.extraFiles[idx];
-                        const extraPath = path.join(item.folderPath, extraName);
-                        if (fs.existsSync(extraPath)) {
-                            const extraData = readImageBufferAsWebpIfPossible(extraPath);
-                            const extraRes = await uploadToR2(
-                                extraData.buffer,
-                                r2Folder,
-                                `${cleanBase}_${idx + 3}${extraData.ext}`,
-                                extraData.contentType
-                            );
-                            fotosExtrasUrls.push(extraRes.url);
+                try {
+                    send({
+                        type: 'log',
+                        message: 'Carregando tabelas de referência (categorias, séries, estúdios e catálogo)...',
+                    });
+
+                    // 1. Pré-carregar tabelas de referência em memória (sem queries N+1)
+                    const [{ data: catsData }, { data: seriesData }, { data: studiosData }] = await Promise.all([
+                        supabase.from('categorias').select('id, nome'),
+                        supabase.from('series').select('id, nome, categoria_id'),
+                        supabase.from('studios').select('id, nome, merchant'),
+                    ]);
+
+                    const existingSlugs = new Set<string>();
+                    const existingNamesMap = new Map<string, number>();
+                    let from = 0;
+                    while (true) {
+                        const { data } = await supabase
+                            .from('figuras')
+                            .select('id, nome, slug')
+                            .order('id', { ascending: true })
+                            .range(from, from + 999);
+                        if (!data || data.length === 0) break;
+                        for (const f of data) {
+                            if (f.slug) existingSlugs.add(String(f.slug).toLowerCase());
+                            if (f.nome) existingNamesMap.set(String(f.nome).trim().toLowerCase(), Number(f.id));
+                        }
+                        if (data.length < 1000) break;
+                        from += 1000;
+                    }
+
+                    const categoryMap = new Map<string, number>();
+                    for (const c of catsData || []) {
+                        if (c.nome) categoryMap.set(String(c.nome).trim().toLowerCase(), Number(c.id));
+                    }
+
+                    const seriesMap = new Map<string, { id: number; categoria_id: number }>();
+                    for (const s of seriesData || []) {
+                        if (s.nome) seriesMap.set(String(s.nome).trim().toLowerCase(), { id: Number(s.id), categoria_id: Number(s.categoria_id) });
+                    }
+
+                    const studioMap = new Map<string, { id: number; merchant: boolean }>();
+                    for (const st of studiosData || []) {
+                        if (st.nome) studioMap.set(String(st.nome).trim().toLowerCase(), { id: Number(st.id), merchant: Boolean(st.merchant) });
+                    }
+
+                    const getOrCreateCategoriaId = async (catName: string): Promise<number> => {
+                        const key = catName.trim().toLowerCase();
+                        if (categoryMap.has(key)) return categoryMap.get(key)!;
+                        const { data: inserted, error } = await supabase
+                            .from('categorias')
+                            .insert([{ nome: catName.trim() }])
+                            .select('id')
+                            .single();
+                        if (error || !inserted) throw new Error(`Erro ao criar categoria ${catName}: ${error?.message}`);
+                        const id = Number(inserted.id);
+                        categoryMap.set(key, id);
+                        return id;
+                    };
+
+                    const getOrUpdateSerieId = async (serieName: string, categoriaId: number): Promise<number> => {
+                        const cleanSerie = serieName.trim();
+                        const key = cleanSerie.toLowerCase();
+                        const existing = seriesMap.get(key);
+                        if (existing) {
+                            if (existing.categoria_id !== categoriaId) {
+                                await supabase.from('series').update({ categoria_id: categoriaId }).eq('id', existing.id);
+                                existing.categoria_id = categoriaId;
+                            }
+                            return existing.id;
+                        }
+                        const { data: inserted, error } = await supabase
+                            .from('series')
+                            .insert([{ nome: cleanSerie, categoria_id: categoriaId }])
+                            .select('id')
+                            .single();
+                        if (error || !inserted) throw new Error(`Erro ao criar série ${cleanSerie}: ${error?.message}`);
+                        const id = Number(inserted.id);
+                        seriesMap.set(key, { id, categoria_id: categoriaId });
+                        return id;
+                    };
+
+                    const getOrCreateStudio = async (studioName: string): Promise<{ id: number | null; merchant: boolean }> => {
+                        const cleanStudio = (studioName || '').trim();
+                        if (!cleanStudio) return { id: null, merchant: false };
+                        const key = cleanStudio.toLowerCase();
+                        if (studioMap.has(key)) return studioMap.get(key)!;
+                        const { data: inserted, error } = await supabase
+                            .from('studios')
+                            .insert([{ nome: cleanStudio, merchant: false }])
+                            .select('id, merchant')
+                            .single();
+                        if (error || !inserted) throw new Error(`Erro ao criar estúdio ${cleanStudio}: ${error?.message}`);
+                        const info = { id: Number(inserted.id), merchant: Boolean(inserted.merchant) };
+                        studioMap.set(key, info);
+                        return info;
+                    };
+
+                    const makeUniqueSlug = (figureName: string): string => {
+                        const base = generateCleanSlug(figureName) || `figura-${Date.now()}`;
+                        let candidate = base;
+                        let suffix = 2;
+                        while (existingSlugs.has(candidate)) {
+                            candidate = `${base}-${suffix}`;
+                            suffix += 1;
+                        }
+                        existingSlugs.add(candidate);
+                        return candidate;
+                    };
+
+                    const published: Array<{ id: number; nome: string; slug: string; imagem_url: string }> = [];
+                    const results: Array<{ figureName: string; success: boolean; id?: number; imagem_url?: string; error?: string }> = [];
+
+                    for (let itemIdx = 0; itemIdx < items.length; itemIdx++) {
+                        const item = items[itemIdx];
+                        const prefix = `[${itemIdx + 1}/${items.length}]`;
+
+                        try {
+                            const figureName = item.figureName.trim();
+                            const category = VALID_CATEGORIES.find((c) => c.toLowerCase() === item.category.trim().toLowerCase()) || 'Random';
+                            const serieName = (item.serie || '').trim() || (figureName.includes(' - ') ? figureName.split(' - ', 1)[0].trim() : category);
+
+                            if (existingNamesMap.has(figureName.toLowerCase())) {
+                                const errMsg = 'Figura já existe no banco de dados.';
+                                results.push({ figureName, success: false, error: errMsg });
+                                send({ type: 'log', message: `[FALHA] ${prefix} ${figureName}: ${errMsg}` });
+                                continue;
+                            }
+
+                            const coverPath = path.join(item.folderPath, item.coverFile);
+                            if (!fs.existsSync(coverPath)) {
+                                const errMsg = `Arquivo de capa não encontrado: ${item.coverFile}`;
+                                results.push({ figureName, success: false, error: errMsg });
+                                send({ type: 'log', message: `[FALHA] ${prefix} ${figureName}: ${errMsg}` });
+                                continue;
+                            }
+
+                            const totalImgs =
+                                1 +
+                                (item.hoverFile ? 1 : 0) +
+                                (Array.isArray(item.extraFiles) ? item.extraFiles.length : 0);
+                            send({
+                                type: 'log',
+                                message: `${prefix} ${figureName}: enviando ${totalImgs} imagem(ns) para o R2...`,
+                            });
+
+                            // 1. Upload da capa (convertendo para WebP se necessário) no R2 com nome sanitizado
+                            const { buffer, ext, contentType } = readImageBufferAsWebpIfPossible(coverPath);
+                            const cleanBase = toCleanFileName(figureName);
+                            const r2Folder = category.toLowerCase();
+                            const r2Result = await uploadToR2(buffer, r2Folder, `${cleanBase}${ext}`, contentType);
+
+                            // Upload opcional da imagem _2 de hover
+                            let imagemSecundariaUrl: string | null = null;
+                            if (item.hoverFile) {
+                                const hoverPath = path.join(item.folderPath, item.hoverFile);
+                                if (fs.existsSync(hoverPath)) {
+                                    const hoverData = readImageBufferAsWebpIfPossible(hoverPath);
+                                    const hoverRes = await uploadToR2(hoverData.buffer, r2Folder, `${cleanBase}_2${hoverData.ext}`, hoverData.contentType);
+                                    imagemSecundariaUrl = hoverRes.url;
+                                }
+                            }
+
+                            // Upload opcional das fotos extras da galeria (_3, _4, _5...)
+                            const fotosExtrasUrls: string[] = [];
+                            if (Array.isArray(item.extraFiles) && item.extraFiles.length > 0) {
+                                for (let idx = 0; idx < item.extraFiles.length; idx++) {
+                                    const extraName = item.extraFiles[idx];
+                                    const extraPath = path.join(item.folderPath, extraName);
+                                    if (fs.existsSync(extraPath)) {
+                                        const extraData = readImageBufferAsWebpIfPossible(extraPath);
+                                        const extraRes = await uploadToR2(
+                                            extraData.buffer,
+                                            r2Folder,
+                                            `${cleanBase}_${idx + 3}${extraData.ext}`,
+                                            extraData.contentType
+                                        );
+                                        fotosExtrasUrls.push(extraRes.url);
+                                    }
+                                }
+                            }
+
+                            send({
+                                type: 'log',
+                                message: `${prefix} ${figureName}: salvando no Supabase...`,
+                            });
+
+                            // 2. Resolver FK de categoria, série e estúdio (nova peça entra como rascunho até precificar no Passo 4)
+                            const categoriaId = await getOrCreateCategoriaId(category);
+                            const serieId = await getOrUpdateSerieId(serieName, categoriaId);
+                            const studioInfo = await getOrCreateStudio(item.studio);
+                            const disponivel = false;
+                            const slug = makeUniqueSlug(figureName);
+
+                            // 3. Inserir figura no Supabase
+                            const { data: insertedFig, error: figErr } = await supabase
+                                .from('figuras')
+                                .insert([{
+                                    nome: figureName,
+                                    serie_id: serieId,
+                                    imagem_url: r2Result.url,
+                                    imagem_secundaria: imagemSecundariaUrl,
+                                    fotos_extras: fotosExtrasUrls,
+                                    studio_id: studioInfo.id,
+                                    disponivel,
+                                    slug,
+                                }])
+                                .select('id, nome, slug, imagem_url')
+                                .single();
+
+                            if (figErr || !insertedFig) {
+                                throw new Error(figErr?.message || 'Erro ao inserir figura no Supabase');
+                            }
+
+                            existingNamesMap.set(figureName.toLowerCase(), Number(insertedFig.id));
+
+                            // 3.1 Se veio dimensões do .franga-meta.json (ou do payload), pré-popula figuras_meta
+                            let metaAltura = Number(item.altura_cm) || 0;
+                            let metaLargura = Number(item.largura_cm) || 0;
+                            let metaProf = Number(item.profundidade_cm) || 0;
+                            const metaPath = path.join(item.folderPath, '.franga-meta.json');
+                            if (metaAltura <= 0 && fs.existsSync(metaPath)) {
+                                try {
+                                    const rawMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+                                    metaAltura = Number(rawMeta.altura_cm) || 0;
+                                    metaLargura = Number(rawMeta.largura_cm) || 0;
+                                    metaProf = Number(rawMeta.profundidade_cm) || 0;
+                                } catch {}
+                            }
+
+                            if (metaAltura > 0) {
+                                await supabase
+                                    .from('figuras_meta')
+                                    .upsert(
+                                        [
+                                            {
+                                                figura_id: Number(insertedFig.id),
+                                                altura_cm: metaAltura,
+                                                largura_cm: metaLargura,
+                                                profundidade_cm: metaProf,
+                                                altura_original: metaAltura,
+                                                largura_original: metaLargura,
+                                                profundidade_original: metaProf,
+                                                escala: 100,
+                                            },
+                                        ],
+                                        { onConflict: 'figura_id' }
+                                    );
+                            }
+
+                            // 4. Limpar .franga-meta.json local após publicação
+                            if (fs.existsSync(metaPath)) {
+                                try { fs.unlinkSync(metaPath); } catch {}
+                            }
+
+                            published.push({
+                                id: Number(insertedFig.id),
+                                nome: insertedFig.nome,
+                                slug: insertedFig.slug,
+                                imagem_url: insertedFig.imagem_url,
+                            });
+                            results.push({
+                                figureName,
+                                success: true,
+                                id: Number(insertedFig.id),
+                                imagem_url: insertedFig.imagem_url,
+                            });
+                            send({
+                                type: 'log',
+                                message: `[OK] Publicado #${insertedFig.id}: ${figureName} ➔ ${insertedFig.imagem_url}${metaAltura > 0 ? ` (${metaAltura}×${metaLargura}×${metaProf}cm)` : ''}`,
+                            });
+                        } catch (err: any) {
+                            const errMsg = err.message || 'Falha ao publicar figura';
+                            results.push({
+                                figureName: item.figureName,
+                                success: false,
+                                error: errMsg,
+                            });
+                            send({
+                                type: 'log',
+                                message: `[FALHA] ${prefix} ${item.figureName}: ${errMsg}`,
+                            });
                         }
                     }
-                }
 
-                // 2. Resolver FK de categoria, série e estúdio (nova peça entra como rascunho até precificar no Passo 4)
-                const categoriaId = await getOrCreateCategoriaId(category);
-                const serieId = await getOrUpdateSerieId(serieName, categoriaId);
-                const studioInfo = await getOrCreateStudio(item.studio);
-                const disponivel = false;
-                const slug = makeUniqueSlug(figureName);
+                    // 5. Gerar sinônimos IA em lotes de até 10 figuras
+                    let synonymsGenerated = 0;
+                    if (published.length > 0) {
+                        send({
+                            type: 'log',
+                            message: `Gerando sinônimos IA em lote para ${published.length} figura(s)...`,
+                        });
+                        for (let i = 0; i < published.length; i += 10) {
+                            const batch = published.slice(i, i + 10);
+                            const syns = await generateBatchSynonyms(batch);
+                            if (syns.length > 0) {
+                                const { error: synErr } = await supabase
+                                    .from('figuras_sinonimos')
+                                    .upsert(syns, { onConflict: 'figura_slug' });
+                                if (!synErr) synonymsGenerated += syns.length;
+                            }
+                        }
+                        if (synonymsGenerated > 0) {
+                            send({
+                                type: 'log',
+                                message: `[OK] Sinônimos IA gerados em lote para ${synonymsGenerated} figura(s).`,
+                            });
+                        }
+                    }
 
-                // 3. Inserir figura no Supabase
-                const { data: insertedFig, error: figErr } = await supabase
-                    .from('figuras')
-                    .insert([{
-                        nome: figureName,
-                        serie_id: serieId,
-                        imagem_url: r2Result.url,
-                        imagem_secundaria: imagemSecundariaUrl,
-                        fotos_extras: fotosExtrasUrls,
-                        studio_id: studioInfo.id,
-                        disponivel,
-                        slug,
-                    }])
-                    .select('id, nome, slug, imagem_url')
-                    .single();
+                    // 6. Espelhar catálogo atualizado no Google Sheets (se houve publicação)
+                    let sheetMirror: any = null;
+                    if (published.length > 0) {
+                        send({
+                            type: 'log',
+                            message: 'Espelhando catálogo atualizado no Google Sheets...',
+                        });
+                        try {
+                            sheetMirror = await mirrorCatalogToSheets();
+                            if (sheetMirror?.success) {
+                                send({
+                                    type: 'log',
+                                    message: `[OK] Planilha espelhada (${sheetMirror.totalFigures} figuras em ${sheetMirror.durationMs}ms).`,
+                                });
+                            } else if (sheetMirror?.error) {
+                                send({
+                                    type: 'log',
+                                    message: `[FALHA] Espelho Sheets: ${sheetMirror.error}`,
+                                });
+                            }
+                        } catch (mirrorErr: any) {
+                            sheetMirror = { success: false, error: mirrorErr.message };
+                            send({
+                                type: 'log',
+                                message: `[FALHA] Espelho Sheets: ${mirrorErr.message}`,
+                            });
+                        }
+                    }
 
-                if (figErr || !insertedFig) {
-                    throw new Error(figErr?.message || 'Erro ao inserir figura no Supabase');
-                }
-
-                existingNamesMap.set(figureName.toLowerCase(), Number(insertedFig.id));
-
-                // 3.1 Se veio dimensões do .franga-meta.json (ou do payload), pré-popula figuras_meta
-                let metaAltura = Number(item.altura_cm) || 0;
-                let metaLargura = Number(item.largura_cm) || 0;
-                let metaProf = Number(item.profundidade_cm) || 0;
-                const metaPath = path.join(item.folderPath, '.franga-meta.json');
-                if (metaAltura <= 0 && fs.existsSync(metaPath)) {
+                    send({
+                        type: 'done',
+                        success: true,
+                        publishedCount: published.length,
+                        failedCount: results.filter((r) => !r.success).length,
+                        synonymsGenerated,
+                        sheetMirror,
+                        results,
+                    });
+                } catch (err: any) {
+                    console.error('[PublishNew POST Stream Error]:', err);
+                    send({
+                        type: 'error',
+                        error: err.message || 'Erro ao publicar lote de figuras',
+                    });
+                } finally {
                     try {
-                        const rawMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-                        metaAltura = Number(rawMeta.altura_cm) || 0;
-                        metaLargura = Number(rawMeta.largura_cm) || 0;
-                        metaProf = Number(rawMeta.profundidade_cm) || 0;
-                    } catch {}
+                        controller.close();
+                    } catch {
+                        // já fechada
+                    }
                 }
+            },
+        });
 
-                if (metaAltura > 0) {
-                    await supabase
-                        .from('figuras_meta')
-                        .upsert(
-                            [
-                                {
-                                    figura_id: Number(insertedFig.id),
-                                    altura_cm: metaAltura,
-                                    largura_cm: metaLargura,
-                                    profundidade_cm: metaProf,
-                                    altura_original: metaAltura,
-                                    largura_original: metaLargura,
-                                    profundidade_original: metaProf,
-                                    escala: 100,
-                                },
-                            ],
-                            { onConflict: 'figura_id' }
-                        );
-                }
-
-                // 4. Limpar .franga-meta.json local após publicação
-                if (fs.existsSync(metaPath)) {
-                    try { fs.unlinkSync(metaPath); } catch {}
-                }
-
-                published.push({
-                    id: Number(insertedFig.id),
-                    nome: insertedFig.nome,
-                    slug: insertedFig.slug,
-                    imagem_url: insertedFig.imagem_url,
-                });
-                results.push({
-                    figureName,
-                    success: true,
-                    id: Number(insertedFig.id),
-                    imagem_url: insertedFig.imagem_url,
-                });
-            } catch (err: any) {
-                results.push({
-                    figureName: item.figureName,
-                    success: false,
-                    error: err.message || 'Falha ao publicar figura',
-                });
-            }
-        }
-
-        // 5. Gerar sinônimos IA em lotes de até 10 figuras
-        let synonymsGenerated = 0;
-        for (let i = 0; i < published.length; i += 10) {
-            const batch = published.slice(i, i + 10);
-            const syns = await generateBatchSynonyms(batch);
-            if (syns.length > 0) {
-                const { error: synErr } = await supabase
-                    .from('figuras_sinonimos')
-                    .upsert(syns, { onConflict: 'figura_slug' });
-                if (!synErr) synonymsGenerated += syns.length;
-            }
-        }
-
-        // 6. Espelhar catálogo atualizado no Google Sheets (se houve publicação)
-        let sheetMirror: any = null;
-        if (published.length > 0) {
-            try {
-                sheetMirror = await mirrorCatalogToSheets();
-            } catch (mirrorErr: any) {
-                sheetMirror = { success: false, error: mirrorErr.message };
-            }
-        }
-
-        return NextResponse.json({
-            success: true,
-            publishedCount: published.length,
-            failedCount: results.filter((r) => !r.success).length,
-            synonymsGenerated,
-            sheetMirror,
-            results,
+        return new Response(stream, {
+            headers: {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-cache, no-transform',
+                'Connection': 'keep-alive',
+                'X-Accel-Buffering': 'no',
+            },
         });
     } catch (err: any) {
         console.error('[PublishNew POST Error]:', err);
