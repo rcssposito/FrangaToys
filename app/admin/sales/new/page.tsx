@@ -14,6 +14,7 @@ interface CatalogItem {
     id: number;
     Figura: string;
     codigo?: string;
+    pronta_entrega?: boolean;
     studio: string;
     categoria?: string;
     categoria_id?: number | null;
@@ -76,7 +77,17 @@ function NewSaleContent() {
 
     const [showPaymentOptions, setShowPaymentOptions] = useState(false);
     const [paymentMethod, setPaymentMethod] = useState<'pix' | 'credit'>('pix');
-    const [completedSaleData, setCompletedSaleData] = useState<{ id: number, access_token?: string, link_pagamento: string | null, total: number, method: 'pix' | 'credit', checkout_id?: string } | null>(null);
+    const [completedSaleData, setCompletedSaleData] = useState<{
+        id: number;
+        access_token?: string;
+        link_pagamento: string | null;
+        total: number;
+        method: 'pix' | 'credit';
+        checkout_id?: string;
+        data_venda?: string;
+        metodo_entrega?: 'retirada' | 'envio';
+        items?: { nome: string; quantidade: number; pronta_entrega?: boolean }[];
+    } | null>(null);
 
     // Coupon States
     const [cupomCodigo, setCupomCodigo] = useState('');
@@ -778,7 +789,14 @@ function NewSaleContent() {
                 link_pagamento: mpLink || null,
                 total: totalVenda,
                 method: paymentMethod,
-                checkout_id: checkoutId
+                checkout_id: checkoutId,
+                data_venda: dataVenda,
+                metodo_entrega: metodoEntrega,
+                items: cart.map(i => ({
+                    nome: i.Figura,
+                    quantidade: i.quantidade,
+                    pronta_entrega: Boolean(i.pronta_entrega),
+                })),
             });
 
         } catch (err: any) {
@@ -802,12 +820,51 @@ function NewSaleContent() {
                 toast.error('O número de contato do cliente parece inválido.');
                 return;
             }
+            const waPhone = (clientWhatsApp.length === 10 || clientWhatsApp.length === 11)
+                ? `55${clientWhatsApp}`
+                : clientWhatsApp;
             const trackingIdentifier = completedSaleData?.access_token || clientWhatsApp;
             const primeiroNome = cliente ? cliente.trim().split(' ')[0] : 'Cliente';
-            const msgCliente = `Olá ${primeiroNome}, obrigado pela sua compra na Franga Toys! 🐥\n\nAqui está o seu recibo:\n${window.location.origin}/recibo/${trackingIdentifier}\n\nVocê pode acompanhar o status do seu pedido e o pagamento no seu painel:\n${window.location.origin}/rastreio/${trackingIdentifier}`;
+
+            const saleItems = completedSaleData.items || [];
+            const itemSummary = saleItems.length > 0
+                ? saleItems.map(i => `• ${i.quantidade}x ${i.nome}`).join('\n')
+                : '';
+
+            const isAllProntaEntrega = saleItems.length > 0 && saleItems.every(i => Boolean(i.pronta_entrega));
+            let textoPrevisaoEntrega: string;
+            let textoRodape: string;
+
+            if (isAllProntaEntrega) {
+                textoPrevisaoEntrega = completedSaleData.metodo_entrega === 'retirada'
+                    ? '*Previsão de entrega:* Pronta entrega — disponível para retirada em até 24h úteis após a confirmação do pagamento'
+                    : '*Previsão de entrega:* Pronta entrega — envio em até 24h úteis após a confirmação do pagamento';
+                textoRodape = 'Sua peça já está pronta em nosso estoque. Agradecemos a preferência!';
+            } else {
+                const rawDateStr = (completedSaleData.data_venda || dataVenda || '').trim();
+                const dateOnlyMatch = rawDateStr.match(/^(\d{4}-\d{2}-\d{2})(?:$|[T ]00:00:00(?:\.0+)?(?:Z|\+00(?::?00)?)?$)/);
+                const dataBase = dateOnlyMatch
+                    ? new Date(`${dateOnlyMatch[1]}T12:00:00Z`)
+                    : (rawDateStr ? new Date(rawDateStr) : new Date());
+                const dataEntrega = new Date(dataBase);
+                dataEntrega.setDate(dataEntrega.getDate() + 45);
+                const dataEntregaFormatada = dataEntrega.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+                textoPrevisaoEntrega = `*Previsão de entrega:* até ${dataEntregaFormatada} (prazo de até 45 dias)`;
+                textoRodape = 'Seu pedido já entrou na nossa fila de produção. Agradecemos a preferência!';
+            }
+
+            const msgCliente =
+                `Olá, ${primeiroNome}! Seu pedido na Franga Toys foi recebido com sucesso! 🐥\n\n` +
+                (itemSummary ? `*Resumo do Pedido #${completedSaleData.id}:*\n${itemSummary}\n\n` : `*Pedido #${completedSaleData.id}*\n\n`) +
+                `*Total:* R$ ${(completedSaleData.total || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}\n` +
+                `${textoPrevisaoEntrega}\n\n` +
+                `Você pode acompanhar o status do seu pedido e o pagamento no seu painel:\n${window.location.origin}/rastreio/${trackingIdentifier}\n\n` +
+                `Recibo oficial:\n${window.location.origin}/recibo/${trackingIdentifier}\n\n` +
+                textoRodape;
+
             const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
             const baseUrl = isMobile ? 'https://api.whatsapp.com/send' : 'https://web.whatsapp.com/send';
-            const waClientLink = `${baseUrl}?phone=55${clientWhatsApp}&text=${encodeURIComponent(msgCliente)}`;
+            const waClientLink = `${baseUrl}?phone=${waPhone}&text=${encodeURIComponent(msgCliente)}`;
             window.open(waClientLink, '_blank');
         };
 
