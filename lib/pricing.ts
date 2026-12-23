@@ -44,8 +44,10 @@ export interface PriceResult {
 }
 
 /**
- * Calcula o custo direto unitário de produção (Resina + Impressão c/ taxa de falha + Pós-processamento + Embalagem).
- * Não inclui o rateio de custos fixos mensais (Patreons/DAS-MEI) para evitar dupla contagem no DRE.
+ * Calcula o custo direto unitário puro de produção (Resina + Horas de Impressão)
+ * usado no snapshot de CPV da venda e no DRE.
+ * Taxa de falha, pós-processamento, embalagem e custos fixos entram apenas na formação
+ * do preço final de venda (`calculateFigurePrices`) para evitar dupla contagem com o OPEX do DRE.
  */
 export function calculateDirectProductionCost(
     resinaKg: number,
@@ -56,15 +58,11 @@ export function calculateDirectProductionCost(
     const hImpressao = Number(horasImpressao) || 0;
     if (resina <= 0 && hImpressao <= 0) return 0;
 
-    const falhaFactor = 1 + (Number(settings.taxa_falha_pct) || 0) / 100;
-    const impressaoComFalha =
-        ((resina * (Number(settings.custo_resina_kg) || 0)) +
-            (hImpressao * (Number(settings.custo_h_impressao) || 0))) *
-        falhaFactor;
-    const pos = Number(settings.custo_pos_processamento) || 0;
-    const emb = Number(settings.custo_embalagem) || 0;
+    const rawCost =
+        (resina * (Number(settings.custo_resina_kg) || 0)) +
+        (hImpressao * (Number(settings.custo_h_impressao) || 0));
 
-    return Math.ceil(impressaoComFalha + pos + emb);
+    return Math.round(rawCost * 100) / 100;
 }
 
 export function calculateFigurePrices(meta: FigureMeta, settings: PricingParams): PriceResult {
@@ -77,7 +75,10 @@ export function calculateFigurePrices(meta: FigureMeta, settings: PricingParams)
     const falhaFactor = 1 + (Number(settings.taxa_falha_pct) || 0) / 100;
     const fixoFactor = 1 + (Number(settings.taxa_custos_fixos_pct) || 0) / 100;
 
-    // 1. Custo Direto de Produção (Resina + Impressão c/ falha + Pós-processamento + Embalagem)
+    // 1. Custo Direto Puro de Produção (Resina + Impressão) p/ snapshot de CPV e DRE
+    const custoProducao = calculateDirectProductionCost(resina, hImpressao, settings);
+
+    // 2. Base de Formação de Preço (inclui falha, pós-processamento e embalagem)
     const impressaoComFalha =
         ((resina * (Number(settings.custo_resina_kg) || 0)) +
             (hImpressao * (Number(settings.custo_h_impressao) || 0))) *
@@ -85,12 +86,11 @@ export function calculateFigurePrices(meta: FigureMeta, settings: PricingParams)
     const extrasProducao = hasPrintBase
         ? (Number(settings.custo_pos_processamento) || 0) + (Number(settings.custo_embalagem) || 0)
         : 0;
-    const custoDiretoFloat = impressaoComFalha + extrasProducao;
-    const custoProducao = Math.ceil(custoDiretoFloat);
+    const custoFormacaoFloat = impressaoComFalha + extrasProducao;
 
-    // 2. Base c/ rateio de custos fixos (só p/ precificação comercial)
-    const baseSemPintura = custoDiretoFloat * fixoFactor;
-    const baseColorido = (custoDiretoFloat + (hPintura * (Number(settings.custo_h_pintura) || 0))) * fixoFactor;
+    // 3. Base c/ rateio de custos fixos (só p/ precificação comercial)
+    const baseSemPintura = custoFormacaoFloat * fixoFactor;
+    const baseColorido = (custoFormacaoFloat + (hPintura * (Number(settings.custo_h_pintura) || 0))) * fixoFactor;
 
     const roundTo5 = (val: number) => Math.ceil(val / 5) * 5;
 
@@ -119,8 +119,8 @@ export function calculateFigurePrices(meta: FigureMeta, settings: PricingParams)
             pixColorido = roundTo5(pixColorido * factor);
             pixPremium = 0;
         } else {
-            // Se estiver sem valor de desconto ou preço fixo, é pra usar o custo de produção
-            pixEstilizado = custoProducao;
+            // Se estiver sem valor de desconto ou preço fixo, usa o piso de break-even completo
+            pixEstilizado = Math.ceil(custoFormacaoFloat);
         }
     }
 
