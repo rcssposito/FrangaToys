@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
 import { sendTelegramAlert } from '@/lib/telegram';
-import { generateDecisionSecret, generateVipToken } from '@/lib/gatekeeper';
+import { generateDecisionSecret, generateVipToken, resolveOrCreateClienteFromVip } from '@/lib/gatekeeper';
 
 export const dynamic = 'force-dynamic';
 
@@ -58,6 +58,13 @@ export async function GET(req: NextRequest) {
                     aprovado_em: new Date().toISOString()
                 })
                 .eq('id', id);
+
+            await resolveOrCreateClienteFromVip({
+                nome: record.nome,
+                whatsapp: record.whatsapp,
+                instagram: record.instagram,
+                email: record.email,
+            });
 
             const inviteUrl = `${baseUrl}?vip=${token}`;
             const rawPhone = (record.whatsapp || '').trim();

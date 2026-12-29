@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { 
-  Flame, Palette, Compass, HelpCircle, Instagram, Settings, 
+  Flame, Palette, Paintbrush, Compass, HelpCircle, Instagram, Settings, 
   Menu, X, Truck, MessageCircle, ShoppingBag, ShieldCheck, Moon, Sun, ChevronRight 
 } from 'lucide-react';
 import { CartIndicator } from '@/components/Cart/CartIndicator';
@@ -108,6 +108,29 @@ export default function Header() {
               )}
             />
             <span>Estúdios</span>
+          </Link>
+
+          <div className="h-3.5 w-px bg-zinc-800/40" />
+
+          <Link
+            href="/bancada"
+            className={clsx(
+              "text-[10px] font-black uppercase tracking-[0.2em] transition-all flex items-center gap-2 group whitespace-nowrap",
+              pathname === '/bancada'
+                ? "text-fuchsia-400"
+                : "text-zinc-400 hover:text-fuchsia-400"
+            )}
+            title="Peças em Produção e Recém-Finalizadas"
+          >
+            <Paintbrush
+              size={15}
+              className={clsx(
+                pathname === '/bancada'
+                  ? "text-fuchsia-400"
+                  : "group-hover:text-fuchsia-400"
+              )}
+            />
+            <span>Na Bancada</span>
           </Link>
 
           <div className="h-3.5 w-px bg-zinc-800/40" />
@@ -335,6 +358,23 @@ export default function Header() {
                     <div className="flex items-center gap-3">
                       <Palette size={17} className={pathname === '/parceiros' ? "text-blue-400" : "text-zinc-400"} />
                       <span>Nossos Estúdios</span>
+                    </div>
+                    <ChevronRight size={14} className="text-zinc-600" />
+                  </Link>
+
+                  <Link
+                    href="/bancada"
+                    onClick={() => setIsMobileMenuOpen(false)}
+                    className={clsx(
+                      "flex items-center justify-between px-3.5 py-3 rounded-xl text-xs font-black uppercase tracking-wider transition-all",
+                      pathname === '/bancada' 
+                        ? "bg-fuchsia-500/15 text-fuchsia-400 border border-fuchsia-500/30" 
+                        : "text-zinc-300 hover:bg-zinc-900 hover:text-white"
+                    )}
+                  >
+                    <div className="flex items-center gap-3">
+                      <Paintbrush size={17} className={pathname === '/bancada' ? "text-fuchsia-400" : "text-zinc-400"} />
+                      <span>Na Bancada</span>
                     </div>
                     <ChevronRight size={14} className="text-zinc-600" />
                   </Link>

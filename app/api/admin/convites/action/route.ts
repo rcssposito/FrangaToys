@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
-import { generateVipToken } from '@/lib/gatekeeper';
+import { generateVipToken, resolveOrCreateClienteFromVip } from '@/lib/gatekeeper';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,7 +18,7 @@ export async function POST(req: NextRequest) {
             const expiraEm = new Date();
             expiraEm.setDate(expiraEm.getDate() + 60);
 
-            const { error } = await supabaseAdmin
+            const { data: updated, error } = await supabaseAdmin
                 .from('solicitacoes_acesso')
                 .update({
                     status: 'aprovado',
@@ -26,9 +26,21 @@ export async function POST(req: NextRequest) {
                     token_expira_em: expiraEm.toISOString(),
                     aprovado_em: new Date().toISOString()
                 })
-                .eq('id', id);
+                .eq('id', id)
+                .select('nome, whatsapp, instagram, email')
+                .single();
 
             if (error) throw error;
+
+            if (updated) {
+                await resolveOrCreateClienteFromVip({
+                    nome: updated.nome,
+                    whatsapp: updated.whatsapp,
+                    instagram: updated.instagram,
+                    email: updated.email,
+                });
+            }
+
             return NextResponse.json({ ok: true, token });
         }
 

@@ -221,6 +221,14 @@ function GatekeeperWrapper() {
     let isMounted = true;
 
     async function checkAccess() {
+      const visitorId = (() => {
+        try {
+          return localStorage.getItem('franga_visitor_id') || undefined;
+        } catch {
+          return undefined;
+        }
+      })();
+
       // 1. Verifica se veio token na URL (?vip=...)
       const vipParam = searchParams.get('vip');
       if (vipParam) {
@@ -228,10 +236,21 @@ function GatekeeperWrapper() {
           const res = await fetch('/api/public/access/verify', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ token: vipParam })
+            body: JSON.stringify({ token: vipParam, visitorId })
           });
           const data = await res.json();
           if (isMounted && data.ok) {
+            if (data.clienteId) {
+              try {
+                localStorage.setItem('franga_cliente_id', data.clienteId);
+              } catch {}
+            }
+            try {
+              localStorage.setItem('franga_vip_token', vipParam);
+            } catch {}
+            window.dispatchEvent(new CustomEvent('franga-vip-verified', {
+              detail: { clienteId: data.clienteId || null, vipToken: vipParam }
+            }));
             setHasAccess(true);
             return;
           }
@@ -245,6 +264,14 @@ function GatekeeperWrapper() {
         const res = await fetch('/api/public/access/verify');
         const data = await res.json();
         if (isMounted) {
+          if (data.ok && data.clienteId) {
+            try {
+              localStorage.setItem('franga_cliente_id', data.clienteId);
+            } catch {}
+            window.dispatchEvent(new CustomEvent('franga-vip-verified', {
+              detail: { clienteId: data.clienteId, vipToken: null }
+            }));
+          }
           setHasAccess(!!data.ok);
         }
       } catch {

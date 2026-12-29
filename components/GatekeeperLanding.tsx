@@ -58,6 +58,14 @@ export function GatekeeperLanding({ onAccessGranted }: GatekeeperLandingProps) {
             return;
         }
 
+        const visitorId = (() => {
+            try {
+                return localStorage.getItem('franga_visitor_id') || undefined;
+            } catch {
+                return undefined;
+            }
+        })();
+
         setIsSubmitting(true);
         try {
             const res = await fetch('/api/public/access/request', {
@@ -67,7 +75,8 @@ export function GatekeeperLanding({ onAccessGranted }: GatekeeperLandingProps) {
                     nome: nome.trim(),
                     whatsapp: cleanPhone,
                     instagram: cleanIg,
-                    mensagem: mensagem.trim() || undefined
+                    mensagem: mensagem.trim() || undefined,
+                    visitorId
                 })
             });
 
@@ -87,6 +96,14 @@ export function GatekeeperLanding({ onAccessGranted }: GatekeeperLandingProps) {
                     } catch {}
                     document.cookie = `franga_vip_token=${data.token}; path=/; max-age=${90 * 24 * 60 * 60}; SameSite=Lax`;
                 }
+                if (data.clienteId) {
+                    try {
+                        localStorage.setItem('franga_cliente_id', data.clienteId);
+                    } catch {}
+                }
+                window.dispatchEvent(new CustomEvent('franga-vip-verified', {
+                    detail: { clienteId: data.clienteId || null, vipToken: data.token || null }
+                }));
                 setShowAccessModal(false);
                 setTimeout(() => {
                     if (onAccessGranted) {
@@ -111,16 +128,37 @@ export function GatekeeperLanding({ onAccessGranted }: GatekeeperLandingProps) {
         e.preventDefault();
         if (!manualKey.trim()) return;
 
+        const visitorId = (() => {
+            try {
+                return localStorage.getItem('franga_visitor_id') || undefined;
+            } catch {
+                return undefined;
+            }
+        })();
+
         setIsValidatingKey(true);
         try {
             const res = await fetch('/api/public/access/verify', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ token: manualKey.trim() })
+                body: JSON.stringify({ token: manualKey.trim(), visitorId })
             });
 
             const data = await res.json();
             if (data.ok) {
+                if (data.token) {
+                    try {
+                        localStorage.setItem('franga_vip_token', data.token);
+                    } catch {}
+                }
+                if (data.clienteId) {
+                    try {
+                        localStorage.setItem('franga_cliente_id', data.clienteId);
+                    } catch {}
+                }
+                window.dispatchEvent(new CustomEvent('franga-vip-verified', {
+                    detail: { clienteId: data.clienteId || null, vipToken: data.token || manualKey.trim() }
+                }));
                 toast.success(`Bem-vindo, ${data.nome || 'Colecionador'}!`);
                 if (onAccessGranted) {
                     onAccessGranted();

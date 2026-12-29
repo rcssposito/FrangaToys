@@ -38,6 +38,7 @@ export async function GET(req: Request) {
                 navegador,
                 ip,
                 figura_id,
+                metadados,
                 primeiro_acesso_em,
                 ultimo_acesso_em,
                 created_at,
@@ -267,6 +268,85 @@ export async function GET(req: Request) {
             log.figuras_detalhes = figurasDetalhes;
             if (!log.figuras && figurasDetalhes.length > 0) {
                 log.figuras = figurasDetalhes[figurasDetalhes.length - 1];
+            }
+        }
+
+        // 4.1 Fallback: identificar sessões ainda anônimas via metadados VIP ou solicitacoes_acesso (token/IP real)
+        const proxyPrefixes = ['104.22.', '104.23.', '172.69.', '172.70.', '172.71.'];
+        const isProxyIp = (ipStr: string | null | undefined) => {
+            if (!ipStr) return true;
+            return proxyPrefixes.some(prefix => ipStr.startsWith(prefix));
+        };
+
+        const unidentifiedVipTokens = new Set<string>();
+        const unidentifiedRealIps = new Set<string>();
+
+        for (const log of logs) {
+            if (log.clientes) continue;
+            const metaToken = log.metadados?.vip_token;
+            if (typeof metaToken === 'string' && metaToken.trim()) {
+                unidentifiedVipTokens.add(metaToken.trim());
+            }
+            if (log.ip && typeof log.ip === 'string' && !isProxyIp(log.ip)) {
+                unidentifiedRealIps.add(log.ip.trim());
+            }
+        }
+
+        const solByToken: Record<string, any> = {};
+        const solByIp: Record<string, any> = {};
+
+        if (unidentifiedVipTokens.size > 0) {
+            const { data: solsByToken } = await supabase
+                .from('solicitacoes_acesso')
+                .select('id, nome, whatsapp, instagram, email, ip, token_vip, status, created_at')
+                .in('token_vip', Array.from(unidentifiedVipTokens))
+                .order('created_at', { ascending: false });
+
+            for (const sol of solsByToken || []) {
+                if (sol.token_vip && !solByToken[sol.token_vip]) {
+                    solByToken[sol.token_vip] = sol;
+                }
+            }
+        }
+
+        if (unidentifiedRealIps.size > 0) {
+            const { data: solsByIp } = await supabase
+                .from('solicitacoes_acesso')
+                .select('id, nome, whatsapp, instagram, email, ip, token_vip, status, created_at')
+                .in('ip', Array.from(unidentifiedRealIps))
+                .order('created_at', { ascending: false });
+
+            for (const sol of solsByIp || []) {
+                if (sol.ip && !solByIp[sol.ip]) {
+                    solByIp[sol.ip] = sol;
+                }
+            }
+        }
+
+        for (const log of logs) {
+            if (log.clientes) continue;
+
+            const metaNome = typeof log.metadados?.vip_nome === 'string' ? log.metadados.vip_nome.trim() : '';
+            const metaToken = typeof log.metadados?.vip_token === 'string' ? log.metadados.vip_token.trim() : '';
+            const matchedSol =
+                (metaToken && solByToken[metaToken]) ||
+                (log.ip && !isProxyIp(log.ip) ? solByIp[log.ip] : null) ||
+                null;
+
+            if (matchedSol?.nome) {
+                log.clientes = {
+                    id: null,
+                    nome: matchedSol.nome,
+                    email: matchedSol.email || null,
+                    telefone: matchedSol.whatsapp || null,
+                };
+            } else if (metaNome && metaNome.toLowerCase() !== 'acesso mestre') {
+                log.clientes = {
+                    id: null,
+                    nome: metaNome,
+                    email: null,
+                    telefone: log.metadados?.vip_whatsapp || null,
+                };
             }
         }
 

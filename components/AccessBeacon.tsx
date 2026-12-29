@@ -77,15 +77,23 @@ function BeaconLogic() {
             visitorId = 'vis_' + Math.random().toString(36).substring(2, 8);
         }
 
-        // 2. Identificação do Cliente (via query param na URL ou persistência anterior)
+        // 2. Identificação do Cliente e Chave VIP (via query param, cookie ou localStorage)
         const crmFromUrl = searchParams.get('crm_c') || searchParams.get('c_ref') || searchParams.get('cliente_id');
         let clienteId = crmFromUrl || '';
+        let vipToken = searchParams.get('vip') || '';
 
         try {
             if (crmFromUrl) {
                 localStorage.setItem('franga_cliente_id', crmFromUrl);
             } else {
                 clienteId = localStorage.getItem('franga_cliente_id') || '';
+            }
+
+            if (vipToken) {
+                localStorage.setItem('franga_vip_token', vipToken);
+            } else {
+                const cookieMatch = document.cookie.match(/(?:^|; )franga_vip_token=([^;]+)/);
+                vipToken = cookieMatch ? decodeURIComponent(cookieMatch[1]) : (localStorage.getItem('franga_vip_token') || '');
             }
         } catch {
             // Silencioso
@@ -121,6 +129,7 @@ function BeaconLogic() {
         const basePayload = {
             visitorId,
             clienteId: clienteId || null,
+            vipToken: vipToken || null,
             pathname,
             referrer: typeof document !== 'undefined' ? document.referrer : '',
             utm_source,
@@ -164,12 +173,35 @@ function BeaconLogic() {
             }
         };
 
+        const handleVipVerified = (evt: Event) => {
+            const detail = (evt as CustomEvent<{ clienteId?: string | null; vipToken?: string | null }>).detail || {};
+            if (detail.clienteId) {
+                try {
+                    localStorage.setItem('franga_cliente_id', detail.clienteId);
+                } catch {}
+            }
+            if (detail.vipToken) {
+                try {
+                    localStorage.setItem('franga_vip_token', detail.vipToken);
+                } catch {}
+            }
+            if (detail.clienteId || detail.vipToken) {
+                sendBeacon({
+                    ...basePayload,
+                    clienteId: detail.clienteId || basePayload.clienteId,
+                    vipToken: detail.vipToken || basePayload.vipToken,
+                });
+            }
+        };
+
         window.addEventListener('visibilitychange', handleVisibilityChange);
         window.addEventListener('pagehide', handleVisibilityChange);
+        window.addEventListener('franga-vip-verified', handleVipVerified);
 
         return () => {
             window.removeEventListener('visibilitychange', handleVisibilityChange);
             window.removeEventListener('pagehide', handleVisibilityChange);
+            window.removeEventListener('franga-vip-verified', handleVipVerified);
         };
     }, [pathname, searchParams]);
 

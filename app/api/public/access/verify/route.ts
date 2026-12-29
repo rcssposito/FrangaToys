@@ -1,5 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { verifyVipToken, verifyVipByEmail, VIP_COOKIE_NAME, generateVipToken } from '@/lib/gatekeeper';
+import {
+    verifyVipToken,
+    verifyVipByEmail,
+    VIP_COOKIE_NAME,
+    generateVipToken,
+    resolveOrCreateClienteFromVip,
+    backfillVisitorSessions,
+} from '@/lib/gatekeeper';
+import { getClientIp } from '@/lib/analytics-exclusion';
 import { supabaseAdmin } from '@/lib/supabase';
 import { createClient } from '@/lib/supabase/server';
 
@@ -8,7 +16,8 @@ export const dynamic = 'force-dynamic';
 export async function POST(req: NextRequest) {
     try {
         const body = await req.json();
-        const { token } = body;
+        const { token, visitorId } = body;
+        const ip = getClientIp(req.headers);
 
         if (!token || typeof token !== 'string') {
             return NextResponse.json(
@@ -21,9 +30,25 @@ export async function POST(req: NextRequest) {
         const result = await verifyVipToken(token);
 
         if (result.valid) {
+            let leadId: string | null = null;
+            if (result.id !== 'master') {
+                const lead = await resolveOrCreateClienteFromVip({
+                    nome: result.nome,
+                    whatsapp: result.whatsapp,
+                    instagram: result.instagram,
+                    email: result.email,
+                });
+                if (lead) {
+                    leadId = lead.id;
+                    await backfillVisitorSessions(visitorId, ip, lead.id, lead.email);
+                }
+            }
+
             const response = NextResponse.json({
                 ok: true,
                 nome: result.nome || 'Membro VIP',
+                clienteId: leadId,
+                token: token.trim(),
                 message: 'Acesso liberado!'
             });
 
@@ -75,11 +100,15 @@ export async function POST(req: NextRequest) {
                     total_acessos: (matchedClient.total_acessos || 0) + 1
                 }).eq('id', matchedClient.id);
 
+                await backfillVisitorSessions(visitorId, ip, matchedClient.id, matchedClient.email);
+
                 const primeiroNome = matchedClient.nome ? matchedClient.nome.trim().split(' ')[0] : 'Colecionador';
 
                 const response = NextResponse.json({
                     ok: true,
                     nome: primeiroNome,
+                    clienteId: matchedClient.id,
+                    token: vipToken,
                     message: `Bem-vindo de volta, ${primeiroNome}!`
                 });
 
@@ -115,7 +144,17 @@ export async function GET(req: NextRequest) {
     if (token) {
         const result = await verifyVipToken(token);
         if (result.valid) {
-            return NextResponse.json({ ok: true, nome: result.nome });
+            let leadId: string | null = null;
+            if (result.id !== 'master') {
+                const lead = await resolveOrCreateClienteFromVip({
+                    nome: result.nome,
+                    whatsapp: result.whatsapp,
+                    instagram: result.instagram,
+                    email: result.email,
+                });
+                leadId = lead?.id || null;
+            }
+            return NextResponse.json({ ok: true, nome: result.nome, clienteId: leadId });
         }
     }
 

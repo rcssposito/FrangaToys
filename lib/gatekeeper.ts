@@ -7,7 +7,15 @@ export const VIP_COOKIE_NAME = 'franga_vip_token';
  * Verifica se um token VIP é válido.
  * Aceita o segredo mestre ou um token ativo da tabela solicitacoes_acesso.
  */
-export async function verifyVipToken(token?: string | null): Promise<{ valid: boolean; nome?: string; id?: string }> {
+export async function verifyVipToken(token?: string | null): Promise<{
+    valid: boolean;
+    nome?: string;
+    id?: string;
+    whatsapp?: string | null;
+    instagram?: string | null;
+    email?: string | null;
+    token_vip?: string | null;
+}> {
     if (!token || typeof token !== 'string') {
         return { valid: false };
     }
@@ -24,7 +32,7 @@ export async function verifyVipToken(token?: string | null): Promise<{ valid: bo
         // 2. Consulta no Supabase
         const { data, error } = await supabaseAdmin
             .from('solicitacoes_acesso')
-            .select('id, nome, status, token_expira_em')
+            .select('id, nome, whatsapp, instagram, email, token_vip, status, token_expira_em')
             .eq('token_vip', cleanToken)
             .eq('status', 'aprovado')
             .maybeSingle();
@@ -44,11 +52,157 @@ export async function verifyVipToken(token?: string | null): Promise<{ valid: bo
         return {
             valid: true,
             nome: data.nome,
-            id: data.id
+            id: data.id,
+            whatsapp: data.whatsapp || null,
+            instagram: data.instagram || null,
+            email: data.email || null,
+            token_vip: data.token_vip || cleanToken
         };
     } catch (err) {
         console.error('Erro ao verificar VIP token:', err);
         return { valid: false };
+    }
+}
+
+/**
+ * Localiza ou cria um lead/cliente na tabela `clientes` a partir de um convite VIP aprovado,
+ * permitindo que todas as navegações fiquem vinculadas ao nome real no Radar de Telemetria.
+ */
+export async function resolveOrCreateClienteFromVip(input: {
+    nome?: string | null;
+    whatsapp?: string | null;
+    instagram?: string | null;
+    email?: string | null;
+}): Promise<{ id: string; nome: string; email?: string | null; telefone?: string | null } | null> {
+    const cleanNome = (input.nome || '').trim();
+    if (!cleanNome || cleanNome.toLowerCase() === 'acesso mestre') {
+        return null;
+    }
+
+    const cleanPhone = (input.whatsapp || '').replace(/\D/g, '');
+    const cleanInstagram = (input.instagram || '').trim().replace(/^@/, '');
+    const cleanEmail = (input.email || '').trim().toLowerCase();
+
+    try {
+        let matched: {
+            id: string;
+            nome: string;
+            email?: string | null;
+            telefone?: string | null;
+            instagram?: string | null;
+        } | null = null;
+
+        // 1. Tenta localizar pelo final do WhatsApp (8 últimos dígitos)
+        if (cleanPhone.length >= 8) {
+            const last8 = cleanPhone.slice(-8);
+            const { data: clientsWithPhone } = await supabaseAdmin
+                .from('clientes')
+                .select('id, nome, email, telefone, instagram')
+                .not('telefone', 'is', null);
+
+            matched = (clientsWithPhone || []).find(c => {
+                if (!c.telefone) return false;
+                const cPhone = c.telefone.replace(/\D/g, '');
+                if (cPhone.length < 8) return false;
+                return cPhone.endsWith(last8) || cleanPhone.endsWith(cPhone.slice(-8));
+            }) || null;
+        }
+
+        // 2. Fallback por e-mail
+        if (!matched && cleanEmail && cleanEmail.includes('@')) {
+            const { data: byEmail } = await supabaseAdmin
+                .from('clientes')
+                .select('id, nome, email, telefone, instagram')
+                .ilike('email', cleanEmail)
+                .limit(1)
+                .maybeSingle();
+            if (byEmail) matched = byEmail;
+        }
+
+        if (matched) {
+            const patch: Record<string, any> = {};
+            if (!matched.instagram && cleanInstagram) patch.instagram = cleanInstagram;
+            if (!matched.email && cleanEmail) patch.email = cleanEmail;
+            if (Object.keys(patch).length > 0) {
+                await supabaseAdmin.from('clientes').update(patch).eq('id', matched.id);
+            }
+            return {
+                id: matched.id,
+                nome: matched.nome,
+                email: matched.email || cleanEmail || null,
+                telefone: matched.telefone || cleanPhone || null,
+            };
+        }
+
+        // 3. Não encontrado: cria como lead de convite
+        const newId = crypto.randomUUID();
+        const { data: created, error: insertErr } = await supabaseAdmin
+            .from('clientes')
+            .insert({
+                id: newId,
+                nome: cleanNome,
+                telefone: cleanPhone || null,
+                instagram: cleanInstagram || null,
+                email: cleanEmail || null,
+                tags: ['Lead Convite'],
+                data_cadastro: new Date().toISOString(),
+            })
+            .select('id, nome, email, telefone')
+            .single();
+
+        if (insertErr) {
+            console.error('Erro ao criar lead de convite em clientes:', insertErr);
+            return null;
+        }
+
+        return created;
+    } catch (err) {
+        console.error('Erro ao resolver/criar cliente VIP:', err);
+        return null;
+    }
+}
+
+/**
+ * Retroativamente vincula sessões anônimas anteriores do mesmo visitor_id
+ * (ou do mesmo IP real no mesmo dia) ao cliente recém-identificado.
+ */
+export async function backfillVisitorSessions(
+    visitorId: string | null | undefined,
+    ip: string | null | undefined,
+    clienteId: string,
+    email?: string | null
+): Promise<void> {
+    if (!clienteId) return;
+
+    const patch: Record<string, any> = { cliente_id: clienteId };
+    if (email) patch.email = email;
+
+    try {
+        if (visitorId && visitorId.trim()) {
+            await supabaseAdmin
+                .from('crm_acessos_beacon')
+                .update(patch)
+                .eq('visitor_id', visitorId.trim())
+                .is('cliente_id', null);
+        }
+
+        const cleanIp = (ip || '').trim();
+        if (
+            cleanIp &&
+            cleanIp !== 'local' &&
+            cleanIp !== '127.0.0.1' &&
+            cleanIp !== 'IP Desconhecido'
+        ) {
+            const todayStr = new Date().toISOString().split('T')[0];
+            await supabaseAdmin
+                .from('crm_acessos_beacon')
+                .update(patch)
+                .eq('ip', cleanIp)
+                .eq('session_date', todayStr)
+                .is('cliente_id', null);
+        }
+    } catch (err) {
+        console.error('Erro no backfill de sessões do visitante:', err);
     }
 }
 

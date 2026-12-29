@@ -1,14 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
 import { sendTelegramAlert } from '@/lib/telegram';
-import { generateDecisionSecret, generateVipToken, VIP_COOKIE_NAME } from '@/lib/gatekeeper';
+import { generateDecisionSecret, generateVipToken, VIP_COOKIE_NAME, backfillVisitorSessions } from '@/lib/gatekeeper';
+import { getClientIp } from '@/lib/analytics-exclusion';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
     try {
         const body = await req.json();
-        const { nome, whatsapp, instagram, mensagem } = body;
+        const { nome, whatsapp, instagram, mensagem, visitorId } = body;
 
         if (!nome || !whatsapp) {
             return NextResponse.json(
@@ -34,9 +35,7 @@ export async function POST(req: NextRequest) {
         }
 
         const cleanMensagem = (mensagem || '').trim();
-        const ip = req.headers.get('x-forwarded-for')?.split(',')[0].trim() || 
-                   req.headers.get('x-real-ip') || 
-                   'IP Desconhecido';
+        const ip = getClientIp(req.headers);
         const userAgent = req.headers.get('user-agent') || 'Desconhecido';
 
         // 1. CHECAGEM INTELIGENTE DE CLIENTE EXISTENTE (OPÇÃO 1: AUTO-APROVAÇÃO)
@@ -90,6 +89,7 @@ export async function POST(req: NextRequest) {
                 updatePayload.instagram = cleanInstagram;
             }
             await supabaseAdmin.from('clientes').update(updatePayload).eq('id', matchedClient.id);
+            await backfillVisitorSessions(visitorId, ip, matchedClient.id, matchedClient.email);
 
             // Notifica Telegram com destaque de Cliente Conhecido
             const clientePrimeiroNome = matchedClient.nome ? matchedClient.nome.trim().split(' ')[0] : (nome.trim().split(' ')[0] || 'Colecionador');
@@ -117,6 +117,7 @@ export async function POST(req: NextRequest) {
                 ok: true,
                 auto_approved: true,
                 token: vipToken,
+                clienteId: matchedClient.id,
                 primeiroNome: clientePrimeiroNome,
                 message: `Bem-vindo de volta, ${clientePrimeiroNome}! Identificamos seu cadastro como cliente do ateliê. Seu acesso VIP foi liberado com sucesso 🎉`
             });

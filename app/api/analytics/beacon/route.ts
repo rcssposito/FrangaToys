@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin as supabase } from '@/lib/supabase';
 import { getClientIp, isExcludedAdmin } from '@/lib/analytics-exclusion';
+import {
+    VIP_COOKIE_NAME,
+    verifyVipToken,
+    resolveOrCreateClienteFromVip,
+    backfillVisitorSessions,
+} from '@/lib/gatekeeper';
 
 export async function POST(req: NextRequest) {
     try {
@@ -30,6 +36,7 @@ export async function POST(req: NextRequest) {
             cadenciaId = null,
             figuraId = null,
             duracaoSegundos = 0,
+            vipToken = null,
             metadados = {}
         } = body;
 
@@ -99,15 +106,50 @@ export async function POST(req: NextRequest) {
         else if (/firefox/i.test(ua)) navegador = 'Firefox';
         else if (/edg/i.test(ua)) navegador = 'Edge';
 
-        // 3. Resolver cliente se tiver email ou se clienteId for válido
+        // 3. Resolver cliente se tiver email, clienteId, token VIP ou cookie VIP
         let resolvedClienteId = clienteId || null;
-        if (!resolvedClienteId && email) {
+        let resolvedEmail: string | null = email || null;
+        let vipMeta: Record<string, any> = {};
+        let identifiedNow = false;
+
+        if (!resolvedClienteId && resolvedEmail) {
             const { data: cData } = await supabase
                 .from('clientes')
                 .select('id')
-                .eq('email', email)
+                .eq('email', resolvedEmail)
                 .maybeSingle();
-            if (cData) resolvedClienteId = cData.id;
+            if (cData) {
+                resolvedClienteId = cData.id;
+                identifiedNow = true;
+            }
+        }
+
+        const effectiveVipToken =
+            typeof vipToken === 'string' && vipToken.trim()
+                ? vipToken.trim()
+                : req.cookies.get(VIP_COOKIE_NAME)?.value?.trim() || null;
+
+        if (!resolvedClienteId && effectiveVipToken) {
+            const vipRes = await verifyVipToken(effectiveVipToken);
+            if (vipRes.valid && vipRes.id !== 'master') {
+                vipMeta = {
+                    vip_token: effectiveVipToken,
+                    vip_nome: vipRes.nome || null,
+                    vip_whatsapp: vipRes.whatsapp || null,
+                    vip_instagram: vipRes.instagram || null,
+                };
+                const lead = await resolveOrCreateClienteFromVip({
+                    nome: vipRes.nome,
+                    whatsapp: vipRes.whatsapp,
+                    instagram: vipRes.instagram,
+                    email: vipRes.email,
+                });
+                if (lead) {
+                    resolvedClienteId = lead.id;
+                    resolvedEmail = resolvedEmail || lead.email || vipRes.email || null;
+                    identifiedNow = true;
+                }
+            }
         }
 
         // 3.1 Se acessar rastreio, recibo ou certificado de autenticidade com token, vincular cliente e figura automaticamente
@@ -123,6 +165,7 @@ export async function POST(req: NextRequest) {
             if (venda) {
                 if (!resolvedClienteId && venda.cliente_id) {
                     resolvedClienteId = venda.cliente_id;
+                    identifiedNow = true;
                 }
                 if (!resolvedFiguraId && venda.figura_id) {
                     resolvedFiguraId = venda.figura_id;
@@ -195,7 +238,7 @@ export async function POST(req: NextRequest) {
                 .from('crm_acessos_beacon')
                 .update({
                     cliente_id: resolvedClienteId || existingSession.cliente_id,
-                    email: email || existingSession.email,
+                    email: resolvedEmail || existingSession.email,
                     ultima_pagina: pathname,
                     pathname, // Mantém a última página como rota atual
                     paginas_vistas: updatedPages,
@@ -206,6 +249,7 @@ export async function POST(req: NextRequest) {
                     utm_source: utm_source || existingSession.utm_source,
                     utm_campaign: utm_campaign || existingSession.utm_campaign,
                     cadencia_id: cadenciaId || existingSession.cadencia_id,
+                    metadados: { ...(existingSession.metadados || {}), ...(metadados || {}), ...vipMeta },
                     ultimo_acesso_em: nowIso
                 })
                 .eq('id', existingSession.id);
@@ -220,7 +264,7 @@ export async function POST(req: NextRequest) {
                     visitor_id: safeVisitorId,
                     session_date: todayStr,
                     cliente_id: resolvedClienteId,
-                    email: email || null,
+                    email: resolvedEmail,
                     pathname,
                     ultima_pagina: pathname,
                     paginas_vistas: initialPages,
@@ -239,10 +283,15 @@ export async function POST(req: NextRequest) {
                     navegador,
                     ip: ip,
                     figura_id: resolvedFiguraId ? Number(resolvedFiguraId) : null,
-                    metadados: metadados || {},
+                    metadados: { ...(metadados || {}), ...vipMeta },
                     primeiro_acesso_em: nowIso,
                     ultimo_acesso_em: nowIso
                 });
+        }
+
+        // 4.1 Se identificou agora ou a sessão ainda estava sem cliente_id, fazer backfill retroativo
+        if (resolvedClienteId && (identifiedNow || (existingSession && !existingSession.cliente_id))) {
+            await backfillVisitorSessions(safeVisitorId, ip, resolvedClienteId, resolvedEmail);
         }
 
         // 5. Se tiver cliente identificado, atualizar métricas no cadastro do cliente
@@ -303,7 +352,11 @@ export async function POST(req: NextRequest) {
             }
         }
 
-        return NextResponse.json({ success: true, mode: existingSession ? 'session_updated' : 'session_created' });
+        return NextResponse.json({
+            success: true,
+            mode: existingSession ? 'session_updated' : 'session_created',
+            clienteId: resolvedClienteId || null,
+        });
     } catch (error: any) {
         console.error('Erro na rota de beacon:', error);
         return NextResponse.json({ error: error.message }, { status: 500 });
