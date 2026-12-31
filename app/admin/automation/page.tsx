@@ -314,8 +314,8 @@ function AutomationPageContent() {
                         targetFolder: i.targetFolder,
                         moveToCategory,
                         studio: i.studio || '',
-                        serie: i.serie || '',
-                        categoria: i.categoria || ''
+                        serie: extractSerieFromName(i.proposedName) || i.serie || '',
+                        categoria: extractCategoryFromFolder(i.targetFolder) || i.categoria || ''
                     }))
                 })
             });
@@ -397,16 +397,36 @@ function AutomationPageContent() {
         }
     };
 
+    const extractSerieFromName = (name: string): string => {
+        const clean = name.trim().replace(/\.(rar|zip|7z)$/i, '').trim();
+        const sepIdx = clean.indexOf(' - ');
+        return sepIdx > 0 ? clean.slice(0, sepIdx).trim() : '';
+    };
+
+    const extractCategoryFromFolder = (folder?: string): string => {
+        return (folder || '').replace(/^\d+\s*-\s*/, '').trim();
+    };
+
     const toggleSelect = (idx: number) => {
         setAnalyzedItems(prev => prev.map((item, i) => i === idx ? { ...item, selected: !item.selected } : item));
     };
 
     const updateProposedName = (idx: number, newName: string) => {
-        setAnalyzedItems(prev => prev.map((item, i) => i === idx ? { ...item, proposedName: newName } : item));
+        const derivedSerie = extractSerieFromName(newName);
+        setAnalyzedItems(prev => prev.map((item, i) => i === idx ? {
+            ...item,
+            proposedName: newName,
+            ...(derivedSerie ? { serie: derivedSerie } : {})
+        } : item));
     };
 
     const updateTargetFolder = (idx: number, newFolder: string) => {
-        setAnalyzedItems(prev => prev.map((item, i) => i === idx ? { ...item, targetFolder: newFolder } : item));
+        const derivedCategory = extractCategoryFromFolder(newFolder);
+        setAnalyzedItems(prev => prev.map((item, i) => i === idx ? {
+            ...item,
+            targetFolder: newFolder,
+            ...(derivedCategory ? { categoria: derivedCategory } : {})
+        } : item));
     };
 
     const updateAnalyzedStudio = (idx: number, newStudio: string) => {
@@ -423,6 +443,10 @@ function AutomationPageContent() {
 
     const updatePublishStudio = (idx: number, studio: string) => {
         setPendingPublish(prev => prev.map((item, i) => i === idx ? { ...item, studio } : item));
+    };
+
+    const updatePublishSerie = (idx: number, serie: string) => {
+        setPendingPublish(prev => prev.map((item, i) => i === idx ? { ...item, serie } : item));
     };
 
     const handlePublishSelected = async () => {
@@ -1271,7 +1295,20 @@ function AutomationPageContent() {
                                         </div>
                                     </div>
 
-                                    <div className="flex items-center gap-2 shrink-0">
+                                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                                        <input
+                                            type="text"
+                                            value={item.serie || ''}
+                                            onChange={(e) => updatePublishSerie(idx, e.target.value)}
+                                            onClick={(e) => e.stopPropagation()}
+                                            placeholder="Série..."
+                                            title="Série (editável antes de publicar)"
+                                            className={`bg-zinc-900 hover:bg-zinc-850 border text-[11px] font-mono rounded-lg px-2.5 py-1.5 outline-none transition-colors w-[155px] ${
+                                                item.serie
+                                                    ? 'border-zinc-700 text-zinc-200 focus:border-zinc-500'
+                                                    : 'border-amber-500/40 text-amber-300 focus:border-amber-400'
+                                            }`}
+                                        />
                                         <select
                                             value={item.studio || ''}
                                             onChange={(e) => updatePublishStudio(idx, e.target.value)}

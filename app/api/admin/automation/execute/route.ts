@@ -16,14 +16,36 @@ interface ExecuteItem {
     categoria?: string;
 }
 
-function writeFolderMetadata(destFolder: string, item: ExecuteItem) {
-    if (!item.studio && !item.serie && !item.categoria) return;
+function extractSerieFromName(name: string): string {
+    const clean = name.trim().replace(/\.(rar|zip|7z)$/i, '').trim();
+    const sepIdx = clean.indexOf(' - ');
+    return sepIdx > 0 ? clean.slice(0, sepIdx).trim() : '';
+}
+
+function extractCategoryFromFolder(folder?: string): string {
+    return (folder || '').replace(/^\d+\s*-\s*/, '').trim();
+}
+
+function writeFolderMetadata(destFolder: string, item: ExecuteItem, figureFolderName: string) {
+    const resolvedSerie = extractSerieFromName(figureFolderName) || (item.serie || '').trim();
+    const resolvedCategoria =
+        (item.moveToCategory && item.targetFolder ? extractCategoryFromFolder(item.targetFolder) : '') ||
+        (item.categoria || '').trim();
+    const resolvedStudio = (item.studio || '').trim();
+    if (!resolvedStudio && !resolvedSerie && !resolvedCategoria) return;
     try {
         const metaPath = path.join(destFolder, '.franga-meta.json');
+        let existing: Record<string, any> = {};
+        if (fs.existsSync(metaPath)) {
+            try {
+                existing = JSON.parse(fs.readFileSync(metaPath, 'utf8')) || {};
+            } catch {}
+        }
         const payload = {
-            studio: (item.studio || '').trim(),
-            serie: (item.serie || '').trim(),
-            categoria: (item.categoria || '').trim(),
+            ...existing,
+            studio: resolvedStudio,
+            serie: resolvedSerie,
+            categoria: resolvedCategoria,
             updatedAt: new Date().toISOString(),
         };
         fs.writeFileSync(metaPath, JSON.stringify(payload, null, 2), 'utf8');
@@ -99,7 +121,7 @@ export async function POST(req: NextRequest) {
                         fs.renameSync(sourcePath, destFolder);
                     }
 
-                    writeFolderMetadata(destFolder, item);
+                    writeFolderMetadata(destFolder, item, figureFolderName);
 
                     logs.push({
                         original: item.originalName,
@@ -141,7 +163,7 @@ export async function POST(req: NextRequest) {
 
             try {
                 fs.renameSync(sourcePath, targetPath);
-                writeFolderMetadata(destFolder, item);
+                writeFolderMetadata(destFolder, item, figureFolderName);
                 logs.push({
                     original: item.originalName,
                     final: targetPath,

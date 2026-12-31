@@ -327,7 +327,10 @@ export async function GET(req: NextRequest) {
                         } catch {}
                     }
 
-                    const derivedSerie = metaSerie || (figureName.includes(' - ') ? figureName.split(' - ', 1)[0].trim() : category);
+                    const nameSerie = figureName.includes(' - ')
+                        ? figureName.slice(0, figureName.indexOf(' - ')).trim()
+                        : '';
+                    const derivedSerie = nameSerie || metaSerie || category;
 
                     pending.push({
                         figureName,
@@ -520,7 +523,10 @@ export async function POST(req: NextRequest) {
                         try {
                             const figureName = item.figureName.trim();
                             const category = VALID_CATEGORIES.find((c) => c.toLowerCase() === item.category.trim().toLowerCase()) || 'Random';
-                            const serieName = (item.serie || '').trim() || (figureName.includes(' - ') ? figureName.split(' - ', 1)[0].trim() : category);
+                            const nameSerie = figureName.includes(' - ')
+                                ? figureName.slice(0, figureName.indexOf(' - ')).trim()
+                                : '';
+                            const serieName = (item.serie || '').trim() || nameSerie || category;
 
                             if (existingNamesMap.has(figureName.toLowerCase())) {
                                 const errMsg = 'Figura já existe no banco de dados.';
