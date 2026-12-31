@@ -3,7 +3,8 @@
 import { useState } from 'react';
 import Image from 'next/image';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Key, CheckCircle2, Lock, ArrowRight, Loader2, Instagram, Phone, User, ShieldCheck, Sparkles, X, MessageSquare } from 'lucide-react';
+import { Key, CheckCircle2, Lock, ArrowRight, Loader2, Phone, User, ShieldCheck, Sparkles, X, MessageSquare } from 'lucide-react';
+import { Instagram } from '@/components/icons/InstagramIcon';
 import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
 

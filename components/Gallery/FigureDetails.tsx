@@ -11,11 +11,12 @@ import { useCart } from '@/context/CartContext';
 import { clsx } from 'clsx';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-    ShoppingCart, ExternalLink, Sparkles, Instagram, Clock, Truck, ShieldCheck,
+    ShoppingCart, ExternalLink, Sparkles, Clock, Truck, ShieldCheck,
     Share2, Paintbrush, Palette, Crown, CheckCircle2, X, HelpCircle, Info,
     Maximize2, ArrowLeft, Tag, MessageCircle,
     ChevronRight, ChevronLeft, Heart, Zap
 } from 'lucide-react';
+import { Instagram } from '@/components/icons/InstagramIcon';
 import { useWishlist } from '@/context/WishlistContext';
 import { toast } from 'sonner';
 

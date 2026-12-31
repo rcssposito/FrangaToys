@@ -5,8 +5,9 @@ import { supabase } from '@/lib/supabase';
 import { toast } from 'sonner';
 import { 
     Lock, CheckCircle2, XCircle, Search, ExternalLink, 
-    Copy, MessageCircle, ShieldCheck, RefreshCw, User, Phone, Instagram, Clock
+    Copy, MessageCircle, ShieldCheck, RefreshCw, User, Phone, Clock
 } from 'lucide-react';
+import { Instagram } from '@/components/icons/InstagramIcon';
 
 interface Solicitacao {
     id: string;

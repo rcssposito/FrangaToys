@@ -27,6 +27,113 @@ function calcEquipmentDepForMonth(equipList: any[], targetYear: number, targetMo
     }, 0);
 }
 
+interface UsageRates {
+    taxaResinaPadraoHora: number;
+    taxaResinaGiganteHora: number;
+    taxaFdmHora: number;
+    taxaPinturaHora: number;
+    taxaApoioPorPeca: number;
+}
+
+function computeUsageRates(equipList: any[]): UsageRates {
+    const resinStdRates: number[] = [];
+    const resinGiantRates: number[] = [];
+    const fdmRates: number[] = [];
+    let pinturaRateSum = 0;
+    let apoioPerPieceSum = 0;
+
+    for (const eq of equipList) {
+        const valAq = Number(eq.valor_aquisicao) || 0;
+        const valRes = Math.min(valAq, Math.max(0, Number(eq.valor_residual) || 0));
+        const depValue = Math.max(0, valAq - valRes);
+        const vidaMeses = Math.max(1, Number(eq.vida_util_meses) || 60);
+        const vidaHoras = vidaMeses * 50; // 60m = 3.000h de uso real
+        const vidaPecas = vidaMeses * 25; // 60m = 1.500 peças produzidas
+
+        const cat = String(eq.categoria || '').toLowerCase();
+        const nome = String(eq.nome || '').toLowerCase();
+
+        if (cat.includes('resina')) {
+            const rateH = depValue / vidaHoras;
+            const isGiant = nome.includes('m7') || nome.includes('max') || nome.includes('jupiter') || nome.includes('mega');
+            if (isGiant) resinGiantRates.push(rateH);
+            else resinStdRates.push(rateH);
+        } else if (cat.includes('fdm') || cat.includes('pla')) {
+            fdmRates.push(depValue / vidaHoras);
+        } else if (cat.includes('pintura')) {
+            pinturaRateSum += depValue / vidaHoras;
+        } else {
+            apoioPerPieceSum += depValue / vidaPecas;
+        }
+    }
+
+    const avg = (arr: number[]) => arr.length > 0 ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
+    const allResin = [...resinStdRates, ...resinGiantRates];
+    const taxaResinaPadraoHora = resinStdRates.length > 0 ? avg(resinStdRates) : avg(allResin);
+    const taxaResinaGiganteHora = resinGiantRates.length > 0 ? avg(resinGiantRates) : taxaResinaPadraoHora;
+    const taxaFdmHora = avg(fdmRates);
+
+    return {
+        taxaResinaPadraoHora,
+        taxaResinaGiganteHora,
+        taxaFdmHora,
+        taxaPinturaHora: pinturaRateSum,
+        taxaApoioPorPeca: apoioPerPieceSum,
+    };
+}
+
+function calcUsageDepForSales(sales: any[], rates: UsageRates, regime: 'competencia' | 'caixa') {
+    let depImpressao = 0;
+    let depPintura = 0;
+    let depApoio = 0;
+    let horasImpressaoTotal = 0;
+    let horasPinturaTotal = 0;
+    let pecasTotal = 0;
+
+    for (const s of sales) {
+        const val = Number(s.valor_venda_final) || 0;
+        const frete = Number(s.valor_frete) || 0;
+        const totalPed = val + frete;
+        const isPago = s.status_pagamento === 'Pago' || s.status === 'Concluída';
+        const rec = isPago ? totalPed : Math.min(totalPed, Math.max(0, Number(s.valor_pago_parcial) || 0));
+        const peso = regime === 'competencia' ? 1 : (totalPed > 0 ? Math.min(1, rec / totalPed) : 0);
+        if (peso <= 0) continue;
+
+        const qty = Math.max(1, Number(s.quantidade) || 1);
+        const fig = Array.isArray(s.figuras) ? s.figuras[0] : s.figuras;
+        const meta = Array.isArray(fig?.figuras_meta) ? fig.figuras_meta[0] : fig?.figuras_meta;
+
+        const hImp = (Number(meta?.horas_impressao) || 0) * qty * peso;
+        const hPint = (Number(meta?.horas_pintura) || 0) * qty * peso;
+        const pecas = qty * peso;
+
+        const isPla = String(s.material || '').toLowerCase() === 'pla';
+        const isGiantResin = !isPla && ((Number(meta?.altura_cm) || 0) >= 30 || (Number(meta?.resina_kg) || 0) >= 1);
+        const printerRate = isPla
+            ? rates.taxaFdmHora
+            : (isGiantResin ? rates.taxaResinaGiganteHora : rates.taxaResinaPadraoHora);
+
+        depImpressao += hImp * printerRate;
+        depPintura += hPint * rates.taxaPinturaHora;
+        depApoio += pecas * rates.taxaApoioPorPeca;
+
+        horasImpressaoTotal += hImp;
+        horasPinturaTotal += hPint;
+        pecasTotal += pecas;
+    }
+
+    const total = depImpressao + depPintura + depApoio;
+    return {
+        total: Number(total.toFixed(2)),
+        depImpressao: Number(depImpressao.toFixed(2)),
+        depPintura: Number(depPintura.toFixed(2)),
+        depApoio: Number(depApoio.toFixed(2)),
+        horasImpressao: Math.round(horasImpressaoTotal * 10) / 10,
+        horasPintura: Math.round(horasPinturaTotal * 10) / 10,
+        pecas: Math.round(pecasTotal * 10) / 10,
+    };
+}
+
 export async function GET(req: NextRequest) {
     try {
         const sessionOrResponse = await requireRoles(['admin', 'finance']);
@@ -38,6 +145,8 @@ export async function GET(req: NextRequest) {
         const month = parseInt(searchParams.get('month') || (now.getMonth() + 1).toString(), 10); // 1-12
         const regime = searchParams.get('regime') === 'caixa' ? 'caixa' : 'competencia';
         const scope = searchParams.get('scope') === 'anual' ? 'anual' : 'mensal';
+        const rawDepMode = searchParams.get('dep_mode');
+        const depMode: 'uso' | 'linear' | 'off' = rawDepMode === 'linear' ? 'linear' : rawDepMode === 'off' ? 'off' : 'uso';
 
         // Janela do período selecionado (UTC para vendas, YYYY-MM-DD para financeiro_lancamentos)
         const startDate = scope === 'anual'
@@ -135,6 +244,7 @@ export async function GET(req: NextRequest) {
                         imagem_url,
                         studios: studios ( id, nome ),
                         figuras_meta (
+                            altura_cm,
                             resina_kg,
                             horas_impressao,
                             horas_pintura
@@ -147,7 +257,14 @@ export async function GET(req: NextRequest) {
                 .order('data_venda', { ascending: false }),
             supabase
                 .from('vendas')
-                .select('id, valor_venda_final, valor_frete, valor_pago_parcial, custo_producao_snapshot, valor_pago_pintor, comissao_vendedor, lucro_real, status, status_pagamento, link_pagamento')
+                .select(`
+                    id, valor_venda_final, valor_frete, valor_pago_parcial, custo_producao_snapshot,
+                    valor_pago_pintor, comissao_vendedor, lucro_real, status, status_pagamento, link_pagamento,
+                    quantidade, material,
+                    figuras: figuras (
+                        figuras_meta ( altura_cm, resina_kg, horas_impressao, horas_pintura )
+                    )
+                `)
                 .gte('data_venda', prevStartDate.toISOString())
                 .lte('data_venda', prevEndDate.toISOString())
                 .not('status', 'in', '("Cancelado","Cancelada")'),
@@ -165,7 +282,14 @@ export async function GET(req: NextRequest) {
                 .lte('data_competencia', prevEndStr),
             supabase
                 .from('vendas')
-                .select('data_venda, valor_venda_final, valor_frete, valor_pago_parcial, custo_producao_snapshot, valor_pago_pintor, comissao_vendedor, lucro_real, status, status_pagamento, link_pagamento')
+                .select(`
+                    data_venda, valor_venda_final, valor_frete, valor_pago_parcial, custo_producao_snapshot,
+                    valor_pago_pintor, comissao_vendedor, lucro_real, status, status_pagamento, link_pagamento,
+                    quantidade, material,
+                    figuras: figuras (
+                        figuras_meta ( altura_cm, resina_kg, horas_impressao, horas_pintura )
+                    )
+                `)
                 .gte('data_venda', yearStart.toISOString())
                 .lte('data_venda', yearEnd.toISOString())
                 .not('status', 'in', '("Cancelado","Cancelada")'),
@@ -180,6 +304,7 @@ export async function GET(req: NextRequest) {
         if (equipError) throw equipError;
 
         const equipList = activeEquipments || [];
+        const usageRates = computeUsageRates(equipList);
         const currentYearReal = now.getFullYear();
         const currentMonthReal = now.getMonth() + 1;
 
@@ -327,17 +452,37 @@ export async function GET(req: NextRequest) {
         });
 
         let depreciacaoEquipamentos = 0;
-        if (scope === 'mensal') {
-            depreciacaoEquipamentos = calcEquipmentDepForMonth(equipList, year, month);
-        } else {
-            const maxMonth = year < currentYearReal ? 12 : (year > currentYearReal ? 0 : currentMonthReal);
-            for (let m = 1; m <= maxMonth; m++) {
-                depreciacaoEquipamentos += calcEquipmentDepForMonth(equipList, year, m);
+        let depreciacaoDetalhe: any = null;
+
+        if (depMode === 'uso') {
+            const usageStats = calcUsageDepForSales(currentSales || [], usageRates, regime);
+            depreciacaoEquipamentos = usageStats.total;
+            depreciacaoDetalhe = {
+                horas_impressao: usageStats.horasImpressao,
+                horas_pintura: usageStats.horasPintura,
+                pecas: usageStats.pecas,
+                dep_impressao: usageStats.depImpressao,
+                dep_pintura: usageStats.depPintura,
+                dep_apoio: usageStats.depApoio,
+                taxa_resina_padrao_h: Number(usageRates.taxaResinaPadraoHora.toFixed(2)),
+                taxa_resina_gigante_h: Number(usageRates.taxaResinaGiganteHora.toFixed(2)),
+                taxa_fdm_h: Number(usageRates.taxaFdmHora.toFixed(2)),
+                taxa_pintura_h: Number(usageRates.taxaPinturaHora.toFixed(2)),
+                taxa_apoio_peca: Number(usageRates.taxaApoioPorPeca.toFixed(2)),
+            };
+        } else if (depMode === 'linear') {
+            if (scope === 'mensal') {
+                depreciacaoEquipamentos = calcEquipmentDepForMonth(equipList, year, month);
+            } else {
+                const maxMonth = year < currentYearReal ? 12 : (year > currentYearReal ? 0 : currentMonthReal);
+                for (let m = 1; m <= maxMonth; m++) {
+                    depreciacaoEquipamentos += calcEquipmentDepForMonth(equipList, year, m);
+                }
             }
         }
         depreciacaoEquipamentos = Number(depreciacaoEquipamentos.toFixed(2));
-        depreciacaoManual = Number(depreciacaoManual.toFixed(2));
-        const totalDepreciacao = Number((depreciacaoEquipamentos + depreciacaoManual).toFixed(2));
+        depreciacaoManual = depMode === 'off' ? 0 : Number(depreciacaoManual.toFixed(2));
+        const totalDepreciacao = depMode === 'off' ? 0 : Number((depreciacaoEquipamentos + depreciacaoManual).toFixed(2));
 
         const despesasPorCategoria = Array.from(despesasCatMap.entries())
             .map(([categoria, total]) => ({ categoria, total: Number(total.toFixed(2)) }))
@@ -499,11 +644,15 @@ export async function GET(req: NextRequest) {
         });
 
         let prevDepEquip = 0;
-        if (scope === 'mensal') {
-            prevDepEquip = calcEquipmentDepForMonth(equipList, prevYear, prevMonth);
-        } else {
-            for (let m = 1; m <= 12; m++) {
-                prevDepEquip += calcEquipmentDepForMonth(equipList, prevYear, m);
+        if (depMode === 'uso') {
+            prevDepEquip = calcUsageDepForSales(prevSales || [], usageRates, regime).total;
+        } else if (depMode === 'linear') {
+            if (scope === 'mensal') {
+                prevDepEquip = calcEquipmentDepForMonth(equipList, prevYear, prevMonth);
+            } else {
+                for (let m = 1; m <= 12; m++) {
+                    prevDepEquip += calcEquipmentDepForMonth(equipList, prevYear, m);
+                }
             }
         }
         const prevFaturamentoTotal = prevFaturamento + prevReceitasExtras;
@@ -574,7 +723,7 @@ export async function GET(req: NextRequest) {
                 } else if (l.tipo_contabil === 'aporte_pessoal') {
                     if (isP) mEntradasCaixa += val;
                 } else if (l.tipo_contabil === 'depreciacao') {
-                    if (entra) mDespDre += val;
+                    if (entra && depMode !== 'off') mDespDre += val;
                 } else {
                     if (isP) mSaidasCaixaLedger += val;
                     if (entra && (l.tipo_contabil === 'despesa_operacional' || l.tipo_contabil === 'imposto')) {
@@ -583,8 +732,14 @@ export async function GET(req: NextRequest) {
                 }
             });
 
-            const shouldCalcEquipDep = year < currentYearReal || (year === currentYearReal && mNum <= currentMonthReal);
-            const mEquipDep = shouldCalcEquipDep ? calcEquipmentDepForMonth(equipList, year, mNum) : 0;
+            let mEquipDep = 0;
+            if (depMode === 'uso') {
+                const monthSales = (yearSalesData || []).filter((s: any) => new Date(s.data_venda).getUTCMonth() + 1 === mNum);
+                mEquipDep = calcUsageDepForSales(monthSales, usageRates, regime).total;
+            } else if (depMode === 'linear') {
+                const shouldCalcEquipDep = year < currentYearReal || (year === currentYearReal && mNum <= currentMonthReal);
+                mEquipDep = shouldCalcEquipDep ? calcEquipmentDepForMonth(equipList, year, mNum) : 0;
+            }
 
             const mRecTot = Number((mRec + mExtra).toFixed(2));
             const mCustosDesp = Number((mTaxas + mCpv + mDespDre + mEquipDep + mEstudios).toFixed(2));
@@ -631,6 +786,7 @@ export async function GET(req: NextRequest) {
                 mes: month,
                 regime,
                 scope,
+                dep_mode: depMode,
                 data_inicio: startDate.toISOString(),
                 data_fim: endDate.toISOString(),
                 ano_anterior: prevYear,
@@ -704,8 +860,10 @@ export async function GET(req: NextRequest) {
                     assinaturas_patreon: Number(totalAssinaturasEstudios.toFixed(2)),
                     despesas_operacionais: Number(despesasOperacionais.toFixed(2)),
                     depreciacao: totalDepreciacao,
+                    depreciacao_modo: depMode,
                     depreciacao_equipamentos: depreciacaoEquipamentos,
                     depreciacao_manual: depreciacaoManual,
+                    depreciacao_detalhe: depreciacaoDetalhe,
                     por_categoria: despesasPorCategoria,
                     qtd_estudios: listaEstudios.length
                 },

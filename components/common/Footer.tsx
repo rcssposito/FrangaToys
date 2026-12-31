@@ -2,7 +2,8 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Instagram, Mail, MessageSquare, Truck, Flame, Palette, ShieldCheck, Heart, HelpCircle } from 'lucide-react';
+import { Mail, MessageSquare, Truck, Flame, Palette, ShieldCheck, Heart, HelpCircle } from 'lucide-react';
+import { Instagram } from '@/components/icons/InstagramIcon';
 
 export default function Footer() {
   const pathname = usePathname();

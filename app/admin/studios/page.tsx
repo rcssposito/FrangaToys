@@ -11,7 +11,6 @@ import {
     Loader2, 
     Trash, 
     Plus, 
-    Instagram, 
     Globe, 
     ExternalLink, 
     Search, 
@@ -34,6 +33,7 @@ import {
     Calendar,
     FolderGit2
 } from 'lucide-react';
+import { Instagram } from '@/components/icons/InstagramIcon';
 import Link from 'next/link';
 import { usePermission } from '@/hooks/usePermission';
 import { useRouter, useSearchParams } from 'next/navigation';

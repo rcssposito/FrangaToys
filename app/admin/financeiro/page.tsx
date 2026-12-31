@@ -236,6 +236,7 @@ function FinanceiroContent() {
     const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
     const [scope, setScope] = useState<'mensal' | 'anual'>('mensal');
     const [regime, setRegime] = useState<'competencia' | 'caixa'>('competencia');
+    const [depMode, setDepMode] = useState<'uso' | 'linear' | 'off'>('uso');
     const [activeTab, setActiveTab] = useState<'dre' | 'despesas' | 'caixa' | 'equipamentos' | 'detalhes'>(validTab);
 
     const [loading, setLoading] = useState(true);
@@ -284,7 +285,7 @@ function FinanceiroContent() {
         else setLoading(true);
         try {
             const [dreRes, expRes, eqRes] = await Promise.all([
-                fetch(`/api/admin/financial/dre?year=${selectedYear}&month=${selectedMonth}&regime=${regime}&scope=${scope}`),
+                fetch(`/api/admin/financial/dre?year=${selectedYear}&month=${selectedMonth}&regime=${regime}&scope=${scope}&dep_mode=${depMode}`),
                 fetch(`/api/admin/financial/expenses?year=${selectedYear}&month=${selectedMonth}&scope=${scope}`),
                 fetch('/api/admin/financial/equipment'),
             ]);
@@ -305,7 +306,7 @@ function FinanceiroContent() {
 
     useEffect(() => {
         fetchAll();
-    }, [selectedMonth, selectedYear, regime, scope]);
+    }, [selectedMonth, selectedYear, regime, scope, depMode]);
 
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
@@ -691,6 +692,43 @@ function FinanceiroContent() {
                         </button>
                     </div>
 
+                    {/* Modo de Depreciação */}
+                    <div
+                        className="flex items-center bg-[var(--card-bg)] border border-[var(--card-border)] rounded-2xl p-1 text-xs font-bold"
+                        title="Como calcular a depreciação dos equipamentos no DRE"
+                    >
+                        <button
+                            type="button"
+                            onClick={() => setDepMode('uso')}
+                            className={`px-2.5 py-1.5 rounded-xl transition-all cursor-pointer ${
+                                depMode === 'uso' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30' : 'text-[var(--text-muted)] hover:text-white'
+                            }`}
+                            title="Depreciação proporcional às horas de impressão, pintura e peças produzidas no período (máquina parada = R$ 0)"
+                        >
+                            Por Uso
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setDepMode('linear')}
+                            className={`px-2.5 py-1.5 rounded-xl transition-all cursor-pointer ${
+                                depMode === 'linear' ? 'bg-zinc-800 text-white' : 'text-[var(--text-muted)] hover:text-white'
+                            }`}
+                            title="Depreciação contábil fixa mensal (valor / vida útil em meses)"
+                        >
+                            Linear
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setDepMode('off')}
+                            className={`px-2.5 py-1.5 rounded-xl transition-all cursor-pointer ${
+                                depMode === 'off' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'text-[var(--text-muted)] hover:text-white'
+                            }`}
+                            title="Oculta depreciação contábil para visualizar apenas resultado operacional (EBITDA)"
+                        >
+                            Off
+                        </button>
+                    </div>
+
                     <button
                         type="button"
                         onClick={fetchAll}
@@ -1062,12 +1100,19 @@ function FinanceiroContent() {
                                             <span className="font-mono">-{formatCurrency(cat.total)}</span>
                                         </div>
                                     ))}
-                                    {(dreData.dre?.despesas_fixas?.depreciacao || 0) > 0 && (
-                                        <div className="py-2 px-6 flex items-center justify-between text-xs text-zinc-300">
-                                            <span>• Depreciação de Equipamentos (não-caixa • reduz resultado contábil)</span>
-                                            <span className="font-mono">-{formatCurrency(dreData.dre?.despesas_fixas?.depreciacao)}</span>
-                                        </div>
-                                    )}
+                                    {(dreData.dre?.despesas_fixas?.depreciacao || 0) > 0 && (() => {
+                                        const depDet = dreData.dre?.despesas_fixas?.depreciacao_detalhe;
+                                        const depModo = dreData.dre?.despesas_fixas?.depreciacao_modo || depMode;
+                                        const label = depModo === 'uso' && depDet
+                                            ? `• Depreciação por Uso (${depDet.horas_impressao}h imp. • ${depDet.horas_pintura}h pint. • ${depDet.pecas} ${depDet.pecas === 1 ? 'peça' : 'peças'} — máquinas paradas = R$ 0)`
+                                            : '• Depreciação Linear de Equipamentos (fixa mensal • não-caixa)';
+                                        return (
+                                            <div className="py-2 px-6 flex items-center justify-between text-xs text-zinc-300 gap-4">
+                                                <span>{label}</span>
+                                                <span className="font-mono shrink-0">-{formatCurrency(dreData.dre?.despesas_fixas?.depreciacao)}</span>
+                                            </div>
+                                        );
+                                    })()}
                                     {(dreData.dre?.despesas_fixas?.por_categoria || []).length === 0 && (dreData.dre?.despesas_fixas?.depreciacao || 0) === 0 && (
                                         <div className="py-2 px-6 flex items-center justify-between text-xs text-zinc-500 italic">
                                             <span>• Nenhuma despesa operacional extra lançada neste período</span>
@@ -1600,7 +1645,7 @@ function FinanceiroContent() {
                                 </div>
                                 <div className="bg-[var(--card-bg)] border border-[var(--card-border)] rounded-2xl p-5">
                                     <span className="text-[10px] font-black uppercase tracking-widest text-amber-400 block mb-1">
-                                        Depreciação Mensal Ativa (DRE)
+                                        Cota Linear Máx. (Ref.)
                                     </span>
                                     <span className="text-2xl font-black font-mono text-amber-400">
                                         {formatCurrency(equipmentData?.resumo?.depreciacao_mensal_ativa)}/mês
@@ -1624,7 +1669,7 @@ function FinanceiroContent() {
                                             Parque de Equipamentos & Depreciação Automática
                                         </h3>
                                         <p className="text-xs text-zinc-400 mt-0.5">
-                                            Cada equipamento ativo gera sua cota mensal de depreciação automaticamente no DRE durante a vida útil (sem tirar dinheiro do Caixa todo mês).
+                                            No modo <strong>Por Uso</strong> (padrão), o DRE aplica depreciação proporcional às horas reais de impressão, pintura e peças produzidas — máquinas paradas (ex.: M7 Max sem peças gigantes) geram R$ 0. A cota linear abaixo serve apenas como referência máxima.
                                         </p>
                                     </div>
                                     <button

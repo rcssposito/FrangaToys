@@ -3,9 +3,10 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { 
-  Flame, Palette, Paintbrush, Compass, HelpCircle, Instagram, Settings, 
+  Flame, Palette, Paintbrush, Compass, HelpCircle, Settings, 
   Menu, X, Truck, MessageCircle, ShoppingBag, ShieldCheck, Moon, Sun, ChevronRight 
 } from 'lucide-react';
+import { Instagram } from '@/components/icons/InstagramIcon';
 import { CartIndicator } from '@/components/Cart/CartIndicator';
 import { WishlistIndicator } from '@/components/Wishlist/WishlistIndicator';
 import UserSessionBadge from '@/components/common/UserSessionBadge';

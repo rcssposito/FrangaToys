@@ -10,7 +10,6 @@ import {
     Calendar, 
     ArrowRight, 
     MessageCircle, 
-    Instagram as InstagramIcon,
     Loader2, 
     UserPlus, 
     Filter, 
@@ -54,6 +53,7 @@ import {
     Link2,
     Layers
 } from 'lucide-react';
+import { InstagramIcon } from '@/components/icons/InstagramIcon';
 import { toast } from 'sonner';
 import { usePermission } from '@/hooks/usePermission';
 

@@ -6,7 +6,6 @@ import {
     Loader2,
     ArrowLeft,
     ExternalLink,
-    Instagram,
     Globe,
     Sparkles,
     Eye,
@@ -16,6 +15,7 @@ import {
     Boxes,
     ArrowUpDown
 } from 'lucide-react';
+import { Instagram } from '@/components/icons/InstagramIcon';
 import Link from 'next/link';
 import { clsx } from 'clsx';
 import { BackToTop } from '@/components/ui/BackToTop';
